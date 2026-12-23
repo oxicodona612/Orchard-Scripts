@@ -3844,6 +3844,87 @@ function A.toWater(zone, name)
 	return there, spot
 end
 
+-- Brings a boat you own to where you are and leaves you in its seat. The game hands the boat out at a fixed spot
+-- and seats you there, so you ride it straight back. On land it takes the closest open water.
+function A.boatHere()
+	if A.travelling then return false end
+	local char, hum = player.Character, player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	leaveBoat(hum)
+	local block
+	block, char, hum = travelBlock()
+	if block then
+		notify(block)
+		return false
+	end
+	local root = char.PrimaryPart
+	local home, look = root.CFrame, root.CFrame.LookVector
+	if guarded(home.Position) then
+		notify("No boat here, the game guards this area")
+		return false
+	end
+	A.travelling = true
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char, workspace.zones, workspace.active:FindFirstChild("boats") }
+	local over = OverlapParams.new()
+	over.FilterDescendantsInstances, over.RespectCanCollide = params.FilterDescendantsInstances, true
+	-- Water level at a spot, close to your height. Starts low first so a roof does not hide it.
+	local function waterAt(x, z)
+		for _, up in { 4, 15, 40 } do
+			local hit = workspace:Raycast(Vector3.new(x, home.Y + up, z), Vector3.new(0, -up - 40, 0), params)
+			if hit and hit.Material == Enum.Material.Water then
+				local p = hit.Position
+				if #workspace:GetPartBoundsInBox(CFrame.new(p + Vector3.yAxis), Vector3.new(14, 4, 14), over) == 0 and not guarded(p) and not A.deadly(p) then return p end
+			end
+		end
+	end
+	local why = "No open water close to you"
+	local ok, at = pcall(function()
+		local spot
+		for ring = 0, 80, 8 do
+			for i = 0, ring == 0 and 0 or 15 do
+				local a = i * math.pi / 8
+				spot = waterAt(home.X + math.cos(a) * ring, home.Z + math.sin(a) * ring)
+				if spot then break end
+			end
+			if spot then break end
+		end
+		if not spot then return nil end
+		hum:UnequipTools()
+		local boat, no = callBoat(hum)
+		if not boat then why = no return nil end
+		local seat, pivot = hum.SeatPart, boat:GetPivot()
+		local rel = pivot:ToObjectSpace(seat.CFrame)
+		local _, turn = rel:ToOrientation()
+		-- Boats float a little under the water line. The seat ends where you were, facing the way you faced.
+		local rot = CFrame.Angles(0, math.atan2(-look.X, -look.Z) - turn, 0)
+		local off = rot * rel.Position
+		local to = rot + Vector3.new(spot.X - off.X, spot.Y - 0.26, spot.Z - off.Z)
+		local t0 = os.clock()
+		while os.clock() - t0 < 1.2 and hum.SeatPart do
+			boat:PivotTo(to)
+			seat.AssemblyLinearVelocity, seat.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+			task.wait()
+		end
+		return spot
+	end)
+	if not ok then log("boat error", at) end
+	local there = false
+	if ok and at then
+		task.wait(0.6)
+		there = char.PrimaryPart ~= nil and ((root.Position - at) * Vector3.new(1, 0, 1)).Magnitude < 20
+		if not there then why = "The boat did not stay here" end
+	end
+	if not there and root.Parent and (root.Position - home.Position).Magnitude > 60 then
+		hum.Sit = false
+		task.wait(0.3)
+		char:PivotTo(home)
+	end
+	A.travelling = false
+	log("boat here", there and tostring(at) or why)
+	if A.alive then notify(there and "Your boat is here" or why) end
+	return there
+end
+
 -- Some water opens at random for a few minutes. This loads the sea spot by spot from where you stand and stops at the first match.
 function A.findWater(names)
 	local function look()
@@ -4866,6 +4947,7 @@ do
 	A.controls.jump = move:Toggle({ name = "Infinite jump", desc = "Press Space in the air to jump again", value = cfg.jump, callback = bind("jump") })
 	A.controls.clickTp = move:Toggle({ name = "Click teleport", desc = "Hold Ctrl and click a spot to go there", value = cfg.clickTp, callback = bind("clickTp") })
 	ui.onWorld = clickTo
+	A.controls.boat = tab:Section("Boat"):Button({ name = "Boat here", desc = "Brings your boat to you and puts you in its seat", text = "Spawn", callback = function() task.spawn(A.boatHere) end })
 	A.controls.players = tab:Section("Players here, click one to go there"):Picks({ max = 24, empty = "Nobody else is here", callback = function(id)
 		local p = Players:GetPlayerByUserId(id)
 		if p then task.spawn(A.toPlayer, p) end
