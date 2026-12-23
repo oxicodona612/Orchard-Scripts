@@ -94,6 +94,7 @@ local cfg = {
 	antiAfk = true,  -- no idle kick, no AFK tag
 	eventGuide = true, -- lead you to the next Fischmas objective
 	eventPing = true,  -- sound when that objective changes
+	rushAlarm = false, -- mute the game and chime when an Ornament Rush starts
 	eventBuys = {},    -- event items you bought, so the guide moves on
 	questGuide = false, -- lead you through the picked quest guide, pauses the Fischmas one
 	log = true,
@@ -5740,6 +5741,210 @@ end
 
 -- Santa's quests from Fischmas 3, read from the game's own quest list. Delete this block and its call when the event is over.
 -- A spot with a step follows the nearest prompt you still have to use. Its fixed point serves until those load.
+-- Mutes every other sound and rings a chime when an Ornament Rush starts.
+function A.buildAlarm(tab)
+	local SoundService, Tags = game:GetService("SoundService"), game:GetService("CollectionService")
+	local RS = game:GetService("ReplicatedStorage")
+	local FILE, FLOOR, LOUD, LONG = "fisch_chime.wav", 0.6, 1, 2.1
+	local R = { muted = false, players = {}, filters = {} }
+	A.rush = R
+
+	local function group(name)
+		local g = SoundService:FindFirstChild(name) or Instance.new("SoundGroup")
+		g.Name, g.Volume, g.Parent = name, 1, SoundService
+		return g
+	end
+	local rest, own = group("FischRest"), group("FischChime")
+
+	-- Sounds without a group go to a group at volume 0. The game's own groups keep their volume and get a filter.
+	local function hush(d)
+		local class = d.ClassName
+		if class == "Sound" then
+			if not d.SoundGroup then d.SoundGroup = rest end
+		elseif class == "SoundGroup" then
+			if d == rest or d == own or R.filters[d] or not d.Parent or d.Parent:IsA("SoundGroup") then return end
+			local q = Instance.new("EqualizerSoundEffect")
+			q.HighGain, q.MidGain, q.LowGain, q.Priority, q.Parent = -80, -80, -80, 1000, d
+			R.filters[d] = q
+		elseif class == "AudioPlayer" and not R.players[d] then
+			local p = { want = d.Volume }
+			R.players[d] = p
+			p.conn = d:GetPropertyChangedSignal("Volume"):Connect(function()
+				if d.Volume == 0 then return end
+				p.want, d.Volume = d.Volume, 0
+			end)
+			d.Volume = 0
+		end
+	end
+	local function mute(on)
+		if R.muted == on then return end
+		wake()
+		R.muted = on
+		rest.Volume = on and 0 or 1
+		if on then
+			R.conn = game.DescendantAdded:Connect(function(d) pcall(hush, d) end)
+			for _, d in game:GetDescendants() do pcall(hush, d) end
+			return
+		end
+		R.conn:Disconnect()
+		for _, q in R.filters do q:Destroy() end
+		for d, p in R.players do
+			p.conn:Disconnect()
+			pcall(function() d.Volume = p.want end)
+		end
+		R.filters, R.players = {}, {}
+	end
+
+	-- Four rising bell notes, written once as a wav file.
+	local function build()
+		local rate, out = 22050, {}
+		for i = 0, math.floor(rate * 1.9) - 1 do
+			local v = 0
+			for n, hz in { 1046.5, 1318.5, 1568, 2093 } do
+				local t = i / rate - (n - 1) * 0.16
+				if t > 0 then
+					local w = 2 * math.pi * hz * t
+					v += (math.sin(w) + 0.4 * math.sin(2 * w) * math.exp(-4 * t)) * math.exp(-3.2 * t) * math.min(1, t * 400)
+				end
+			end
+			out[i + 1] = string.pack("<i2", math.floor(math.clamp(v * 0.36, -1, 1) * 32000))
+		end
+		local data = table.concat(out)
+		writefile(FILE, "RIFF" .. string.pack("<I4", 36 + #data) .. "WAVEfmt " .. string.pack("<I4I2I2I4I4I2I2", 16, 1, 1, rate, rate * 2, 2, 16) .. "data" .. string.pack("<I4", #data) .. data)
+	end
+	local function chime()
+		if R.sound then return R.sound end
+		local s = Instance.new("Sound")
+		local ok, id = pcall(function()
+			if not isfile(FILE) then build() end
+			return getcustomasset(FILE)
+		end)
+		s.Name, s.SoundGroup, s.SoundId, s.Parent = "Chime", own, ok and id or "", SoundService
+		local t0 = os.clock()
+		while ok and not s.IsLoaded and os.clock() - t0 < 2 do task.wait(0.1) end
+		wake()
+		-- The game's own bell, for executors that do not load files as sound.
+		if not s.IsLoaded then s.SoundId = "rbxassetid://120425997379803" end
+		R.sound = s
+		return s
+	end
+
+	-- Your Roblox volume is lifted for the chime only.
+	local function lower()
+		if not R.lifted then return end
+		pcall(function()
+			local g = UserSettings():GetService("UserGameSettings")
+			if math.abs(g.MasterVolume - FLOOR) < 0.01 then g.MasterVolume = R.lifted end
+		end)
+		R.lifted = nil
+	end
+	function R.ring(times)
+		if R.ringing then return end
+		R.ringing = true
+		task.spawn(function()
+			local ok, e = pcall(function()
+				wake()
+				local s, master = chime(), 1
+				mute(true)
+				pcall(function()
+					local g = UserSettings():GetService("UserGameSettings")
+					master = g.MasterVolume
+					if master < FLOOR then
+						R.lifted, g.MasterVolume, master = master, FLOOR, FLOOR
+					end
+				end)
+				s.Volume = LOUD / master
+				for n = 1, times do
+					if not A.alive or n > 1 and not cfg.rushAlarm then break end
+					wake()
+					s:Play()
+					R.rings = (R.rings or 0) + 1
+					task.wait(LONG)
+				end
+			end)
+			wake()
+			lower()
+			if A.alive then mute(cfg.rushAlarm) end
+			R.ringing = false
+			if not ok then log("chime error", e) end
+		end)
+	end
+
+	local section = tab:Section("Ornament Rush")
+	A.controls.rushAlarm = section:Toggle({ name = "Rush alarm", desc = "Mutes the game, then chimes when a rush starts", value = cfg.rushAlarm, callback = bind("rushAlarm", function(v)
+		if not R.ringing then mute(v) end
+	end) })
+	A.controls.rushTest = section:Button({ name = "Test the chime", desc = "Plays it once at the real volume", text = "Test", callback = function() R.ring(1) end })
+	local last = section:Info({ name = "Last rush", value = "None yet" })
+	local function show()
+		if not R.at then return end
+		local min = math.floor((os.clock() - R.at) / 60)
+		last:Set((R.place and "Near " .. R.place .. ", " or "") .. (min < 1 and "now" or min .. " min ago"))
+	end
+
+	-- One rush sends several signals. Santa's arrival always counts, the others only when no rush is known.
+	function R.seen(arrived, place)
+		local now = os.clock()
+		R.place = place or R.place
+		if R.at and now - R.at < (arrived and 30 or 1800) then return show() end
+		R.at, R.place = now, place
+		wake()
+		show()
+		log("Ornament Rush", place or "")
+		notify("Ornament Rush" .. (place and ", Santa is near " .. place or " started"))
+		if cfg.rushAlarm then R.ring(3) end
+	end
+	local function flat(v, out, depth)
+		if type(v) == "string" then
+			out[#out + 1] = v
+		elseif type(v) == "table" and depth < 4 then
+			for _, x in v do flat(x, out, depth + 1) end
+		end
+		return out
+	end
+	function R.hear(...)
+		local text = table.concat(flat({ ... }, {}, 0), " "):gsub("<[^>]->", "")
+		local letters = text:lower():gsub("%A", "")
+		if letters:find("santahasarrived", 1, true) then
+			R.seen(true, text:match("[Nn]ear%s+(.-)%s*!"))
+		elseif letters:find("ornamentrush", 1, true) and letters:find("started", 1, true) then
+			R.seen(false)
+		end
+	end
+	local function listen(folder)
+		for _, d in folder:GetChildren() do
+			local name = d.Name:lower()
+			if d:IsA("RemoteEvent") and name ~= "anno_quest" and name ~= "anno_catch" and (name:find("anno") or name:find("notif")) then
+				table.insert(conns, d.OnClientEvent:Connect(R.hear))
+				R.heard = (R.heard or 0) + 1
+			end
+		end
+	end
+	listen(RS.events)
+	listen(RS.packages.Net)
+	table.insert(conns, game:GetService("TextChatService").MessageReceived:Connect(function(m)
+		if not m.TextSource then R.hear(m.Text) end
+	end))
+	for _, tag in { "OrnamentRushSanta", "OrnamentRushSleigh" } do
+		table.insert(conns, Tags:GetInstanceAddedSignal(tag):Connect(function() R.seen(false) end))
+		if Tags:GetTagged(tag)[1] then task.defer(R.seen, false) end
+	end
+	task.spawn(function()
+		while A.alive do
+			wake()
+			pcall(show)
+			task.wait(10)
+		end
+	end)
+	if cfg.rushAlarm then mute(true) end
+
+	function A.stopAlarm()
+		if R.sound then R.sound:Destroy() end
+		lower()
+		mute(false)
+	end
+end
+
 function A.buildEvents()
 	local Quests = require(RS.shared.modules.QuestShared)
 	local okList, QuestList = pcall(function() return require(RS.shared.modules.Quests.Fischmas26.SantaQuestline) end)
@@ -5948,6 +6153,10 @@ function A.buildEvents()
 	lead:Button({ name = "Ping it", desc = "Shows and sounds the spot again", text = "Ping", callback = function() E.ping() end })
 	A.controls.eventGuide = lead:Toggle({ name = "Guide me", desc = "Arrow, light beam and highlight on your next objective", value = cfg.eventGuide, callback = bind("eventGuide") })
 	A.controls.eventPing = lead:Toggle({ name = "Ping sound", desc = "Plays when your objective changes", value = cfg.eventPing, callback = bind("eventPing") })
+	do
+		local ok, e = pcall(A.buildAlarm, tab)
+		if not ok then log("rush alarm did not load", e) end
+	end
 	local pick, refresh -- nil follows your current step
 	local focus -- objective you clicked in your current step
 	local todoSection = tab:Section("To do")
@@ -7082,6 +7291,7 @@ function A.unload()
 	player:SetAttribute("MinigameSpeedMulti", baseSpeed)
 	A.stopLooks()
 	if A.stopEvents then A.stopEvents() end
+	if A.stopAlarm then pcall(A.stopAlarm) end
 	if A.stopQuests then A.stopQuests() end
 	hideZones()
 	hideWorth()
