@@ -1,1 +1,7102 @@
+--[[
+  Fisch auto cast + auto shake + auto reel + auto harpoon pull
+  Target : Fisch (PlaceId 16732694052)
+  Engine : Roblox, Luau, run in Graft
+  Run    : paste this whole file into the executor and run it once you are in the game. No other file is needed.
+           Hold a rod and turn on Auto cast, or cast by hand. Running it again replaces the old copy.
+  Menu   : Home. Settings are saved in workspace/fisch_auto_config.json.
+  Stop   : getgenv().FischAuto.unload()
 
+  Cast : calls the rod script's own click handler, then lets go when the power bar enters the perfect window.
+  Shake: takes the popup's onShake function as the game connects it, and calls it each frame. The game drops clicks closer than
+         0.25 / ShakeScale seconds, so this lands on its fastest accepted rate.
+  Reel : clones the fish's seeded Random to read its next jumps, simulates the bar 1.2s ahead for
+         a set of hold/release plans each frame, then applies the first input of the best plan
+         through the game's own input methods.
+  Pull : clicks the harpoon minigame's buttons through the button's own Click method, soonest to vanish first.
+  Find : reads the fish models the game loads around you, and marks the kind you typed.
+  Best : prices each swimming fish with the game's own sell formula, at its average weight and with its mutation.
+  XP   : ranks swimming fish by the game's base XP. Your harpoon catches replace it with real numbers.
+  Hunt : goes to the best XP or Peppermint fish, stops 16 to 45 studs away, and shoots through the gun's own fire function.
+         It stays within a set distance of where you turned it on, and moves only where open space leads from there.
+         It keeps clear of kill zones, sea mines and fish that hurt, and brings you back when it stops or you lose health.
+  Area : harpoons the missing bestiary fish that swim near you, and uses the rod for the rest.
+         A click on a missing fish shows where it bites, with an arrow and a pin on the map.
+  Worth: adds up the game's own sell price for every fish you carry, and shows it beside your money.
+  Sell : teleports to the nearest merchant, picks the "sell my inventory" line of the talk menu, then teleports back.
+         It turns on every option in the game's Auto-sell Preferences first. Favourites are never sold.
+  Swim : raises the game's own water speed attribute, so the boost ends when you leave the water.
+  Glide: raises the game's own glider speed attribute. Gliders you steer with the camera get a higher top speed and dive gain.
+  Air  : the server counts air, and drains it only while your humanoid state is Swimming. When air runs low the script
+         shows the Running state for about a second, which refills it, and steers you itself for that time.
+  Jump : a Space press in the air starts a new jump.
+  Click: Ctrl + click sends you to the spot under the mouse. Seats, catches and guarded areas block it.
+  Log  : Graft drops prints from event threads, so results are kept in FischAuto.logs and history.
+]]
+
+local G = getgenv()
+if G.FischAuto and G.FischAuto.unload then pcall(G.FischAuto.unload) end
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local player = Players.LocalPlayer
+-- Graft drops a thread's access to the menu and to key presses after a yield, and ignores a request for the level it
+-- still reports. Going down first makes the request count.
+local function wake()
+	if setthreadidentity then
+		setthreadidentity(2)
+		setthreadidentity(8)
+	end
+end
+local Reel = require(RS.client.legacyControllers.ReelController)
+local Harpoon = require(RS.client.legacyControllers.HarpoonMinigameController)
+
+local cfg = {
+	cast = false,    -- cast again whenever the rod is ready
+	castDelay = 0.5, -- seconds between a finished cast and the next one
+	shake = true,
+	reel = true,
+	pull = true,     -- harpoon minigame
+	pullRate = 5,    -- harpoon clicks per second
+	natural = true,  -- vary casts, catches and timing like a person
+	perfectCatch = 70, -- percent of catches that stay perfect while natural is on
+	perfectCast = 40,  -- percent of casts that hit the perfect window while natural is on
+	speed = 3,       -- reel time multiplier, 1 = normal. 3 passed on live casts
+	shakeRate = 4,   -- clicks per second, 4 = as fast as the game accepts
+	zones = true,    -- show fish zones without a radar
+	zoneRange = 500, -- studs, the game uses 250 for labels and 200 for highlights
+	fish = "",       -- fish picked in the finder
+	fishMark = true, -- highlight that fish
+	best = true,     -- green highlight and arrow on the most valuable fish near you
+	bestXp = true,   -- blue highlight and arrow on the fish near you that gives the most XP
+	xpSeen = { ["Grandpa Horseshoe Crab"] = 43800 }, -- average XP per harpooned fish, filled by your catches
+	huntFor = "XP",  -- what auto harpoon goes for, "XP" or "Mints" (Fischmas fish by Peppermint value)
+	huntRange = 300, -- studs around your start that auto harpoon works in
+	huntWalls = false, -- auto harpoon also takes fish behind walls
+	worth = true,    -- inventory worth beside your money
+	mintWorth = true, -- what your event fish are worth in Peppermints
+	sellButton = true, -- Sell all button beside the inventory worth
+	swim = true,     -- fast swim
+	swimSpeed = 3,   -- times the normal swim speed
+	glide = true,    -- fast glide
+	glideSpeed = 3,  -- times the normal glide speed
+	air = true,      -- never run out of air underwater
+	noFreeze = true, -- freezing water does not hurt you
+	jump = true,     -- jump again in the air
+	clickTp = true,  -- Ctrl + click teleport
+	skinOn = false,  -- show your rod with another look
+	skin = "",       -- "skin/Name" or "rod/Name"
+	savedLooks = {}, -- looks you saved, newest first
+	skinReel = true, -- use that look's reel bar
+	maze = true,     -- draw the way through the Depths maze
+	antiAfk = true,  -- no idle kick, no AFK tag
+	eventGuide = true, -- lead you to the next Fischmas objective
+	eventPing = true,  -- sound when that objective changes
+	eventBuys = {},    -- event items you bought, so the guide moves on
+	questGuide = false, -- lead you through the picked quest guide, pauses the Fischmas one
+	log = true,
+	key = "Home",
+	size = "Normal",
+}
+local LIMITS = { perfectCatch = { 0, 100 }, perfectCast = { 0, 100 }, castDelay = { 0, 5 }, speed = { 1, 3 }, shakeRate = { 1, 4 }, pullRate = { 2, 10 }, zoneRange = { 100, 1500 }, huntRange = { 50, 1000 }, swimSpeed = { 1.5, 5 }, glideSpeed = { 1.5, 5 } }
+
+local HttpService = game:GetService("HttpService")
+local CONFIG = "fisch_auto_config.json"
+do
+	local ok, saved = pcall(function() return HttpService:JSONDecode(readfile(CONFIG)) end)
+	if ok and type(saved) == "table" then
+		for k, v in saved do
+			if type(cfg[k]) == type(v) then
+				local lim = LIMITS[k]
+				cfg[k] = lim and math.clamp(v, lim[1], lim[2]) or v
+			end
+		end
+	end
+	if cfg.huntFor ~= "Mints" then cfg.huntFor = "XP" end
+	-- Shift keys send repeat events under Orchard, so older saved configs move to Home.
+	if cfg.key:find("Shift") or not pcall(function() return Enum.KeyCode[cfg.key] end) then cfg.key = "Home" end
+end
+
+local saveQueued = false
+local function save()
+	if saveQueued then return end
+	saveQueued = true
+	task.delay(0.4, function()
+		saveQueued = false
+		pcall(writefile, CONFIG, HttpService:JSONEncode(cfg))
+	end)
+end
+
+local UI = (function()
+--[[
+  Menu library for Fisch Auto
+  Engine : Roblox, Luau. Loaded by fisch_auto.lua through readfile.
+
+  local ui  = UI.new({ title = "Fisch Auto", key = "Home", size = "Normal" })
+  local tab = ui:Tab("Fishing")
+  local sec = tab:Section("Automation")
+  sec:Toggle({ name, desc, value, callback })
+  sec:Slider({ name, desc, min, max, step, value, format, callback })
+  sec:Choice({ name, desc, options, value, callback })
+  sec:Button({ name, desc, text, callback })
+  sec:Action({ text, callback })  small button beside the section title, Set(shown)
+  sec:Keybind({ name, desc, value, callback })
+  sec:Info({ name, value })
+  sec:List({ max, empty })
+  sec:Input({ placeholder, value, callback })  callback(text) runs on every change
+  sec:Card({ callback })  Set({ image, title, color, line1, line2, right })
+  sec:Picks({ max, empty, callback })  clickable rows, Set({ { value, left, right, color, on } })
+  sec:Map({ regions = { { name, label, above, shift, x, z, w, d } }, callback, spot, draw })
+     callback(region) runs on a normal click, spot(region, x, z) on a click while zoomed.
+     Mark(x, z) pins one spot, Mark() removes it.
+     draw(view, put, current) fills the zoomed image, view = { region, x, z, span, w, h }.
+  Every control returns an object with :Set(value). List has :Push(left, right).
+  Map has :You(x, z), :Dock(x, z), :Note(text), :Zoom(region) and .hover, the region under the mouse.
+]]
+
+local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local CAS = game:GetService("ContextActionService")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+
+local COLOR = {
+	base = Color3.fromRGB(11, 19, 23),
+	panel = Color3.fromRGB(17, 28, 33),
+	card = Color3.fromRGB(24, 38, 44),
+	raised = Color3.fromRGB(38, 57, 65),
+	line = Color3.fromRGB(36, 53, 60),
+	text = Color3.fromRGB(232, 240, 240),
+	sub = Color3.fromRGB(145, 168, 173),
+	accent = Color3.fromRGB(255, 107, 74),
+	foam = Color3.fromRGB(240, 244, 238),
+	sea = Color3.fromRGB(16, 47, 58),
+	land = Color3.fromRGB(196, 184, 146),
+}
+local SIZES = { Small = 0.85, Normal = 1, Large = 1.2 }
+local W, H = 640, 500
+
+local FAMILY = "rbxasset://fonts/families/BuilderSans.json"
+local FONT = {
+	regular = Font.new(FAMILY, Enum.FontWeight.Regular),
+	medium = Font.new(FAMILY, Enum.FontWeight.Medium),
+	bold = Font.new(FAMILY, Enum.FontWeight.Bold),
+}
+
+-- Graft drops a thread's menu access after a yield while it still reports level 8, and it ignores a request for the level
+-- it reports. Going down first makes the request count.
+local function wake()
+	if setthreadidentity then
+		setthreadidentity(2)
+		setthreadidentity(8)
+	end
+end
+
+local function make(class, props, children)
+	local o = Instance.new(class)
+	if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+	if o:IsA("GuiButton") then o.AutoButtonColor = false end
+	local parent = props.Parent
+	for k, v in props do
+		if k ~= "Parent" then o[k] = v end
+	end
+	for _, c in children or {} do c.Parent = o end
+	o.Parent = parent
+	return o
+end
+
+local function corner(r) return make("UICorner", { CornerRadius = UDim.new(0, r) }) end
+
+local function text(props)
+	props.BackgroundTransparency = 1
+	props.FontFace = props.FontFace or FONT.regular
+	props.TextColor3 = props.TextColor3 or COLOR.text
+	props.TextSize = props.TextSize or 16
+	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+	props.TextTruncate = Enum.TextTruncate.AtEnd
+	return make("TextLabel", props)
+end
+
+local function tween(o, t, goal, style)
+	local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
+	tw:Play()
+	return tw
+end
+
+local function pretty(key) return (key:gsub("(%l)(%u)", "%1 %2")) end
+
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local UI, Tab, Section = {}, {}, {}
+UI.__index, Tab.__index, Section.__index = UI, Tab, Section
+
+---------------------------------------------------------------- window
+
+function UI.new(opt)
+	local self = setmetatable({ conns = {}, tabs = {}, targets = {}, inputLog = {}, open = true, key = opt.key or "Home", busy = false }, UI)
+	self.scale = SIZES[opt.size] or 1
+	self.action = "FischMenu" .. tostring(math.random(1e6, 9e6))
+
+	local ok, host = pcall(function() return gethui() end)
+	if not ok or not host then host = game:GetService("CoreGui") end
+	self.gui = make("ScreenGui", {
+		Name = self.action, ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 10000,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = host,
+	})
+
+	self.window = make("Frame", {
+		Name = "Window", Active = true, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(W, H), BackgroundColor3 = COLOR.base, Visible = false, Parent = self.gui,
+	}, { corner(12), make("UIStroke", { Color = COLOR.line, Thickness = 1 }) })
+	self.windowScale = make("UIScale", { Parent = self.window })
+	-- A visible Modal button frees the cursor when the camera has it locked.
+	make("TextButton", { Modal = true, Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(1, 1), Parent = self.window })
+
+	-- Brand block. The bobber dips while the script works.
+	local brand = make("TextButton", { Name = "Brand", Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(164, 64), Parent = self.window })
+	self.bobber = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(28, 32), Size = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = Color3.new(1, 1, 1), Parent = brand,
+	}, {
+		make("UICorner", { CornerRadius = UDim.new(1, 0) }),
+		make("UIGradient", { Rotation = 90, Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, COLOR.accent), ColorSequenceKeypoint.new(0.5, COLOR.accent),
+			ColorSequenceKeypoint.new(0.51, COLOR.foam), ColorSequenceKeypoint.new(1, COLOR.foam),
+		}) }),
+	})
+	text({ Text = opt.title or "Menu", FontFace = FONT.bold, TextSize = 18, Position = UDim2.fromOffset(48, 13), Size = UDim2.fromOffset(112, 20), Parent = brand })
+	self.status = text({ Text = "Waiting for a cast", TextColor3 = COLOR.sub, TextSize = 14, Position = UDim2.fromOffset(48, 33), Size = UDim2.fromOffset(114, 16), Parent = brand })
+
+	self.nav = make("Frame", { Name = "Nav", BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 72), Size = UDim2.new(0, 148, 1, -112), Parent = self.window },
+		{ make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	self.hint = text({ TextColor3 = COLOR.sub, TextSize = 13, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 18, 1, -12), Size = UDim2.fromOffset(140, 16), Parent = self.window })
+
+	self.panel = make("Frame", {
+		Name = "Panel", BackgroundColor3 = COLOR.panel, Position = UDim2.fromOffset(164, 8), Size = UDim2.new(1, -172, 1, -16), Parent = self.window,
+	}, { corner(8) })
+	local header = make("TextButton", { Name = "Header", Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 52), Parent = self.panel })
+	self.heading = text({ Text = "", FontFace = FONT.bold, TextSize = 22, Position = UDim2.fromOffset(18, 14), Size = UDim2.new(1, -36, 0, 26), Parent = header })
+
+	self.toasts = make("Frame", {
+		Name = "Toasts", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -20, 1, -20), Size = UDim2.fromOffset(300, 240), Parent = self.gui,
+	}, { make("UIListLayout", { Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Bottom, HorizontalAlignment = Enum.HorizontalAlignment.Right, SortOrder = Enum.SortOrder.LayoutOrder }) })
+
+	self:_drag(brand)
+	self:_drag(header)
+	self:_input()
+	self:_bind()
+	local t0 = os.clock()
+	self:_on(RunService.Heartbeat, function()
+		if not self.window.Visible then return end
+		local dip = self.busy and math.sin((os.clock() - t0) * 6) * 3 or 0
+		self.bobber.Position = UDim2.fromOffset(28, 32 + dip)
+	end)
+	self:_on(self.gui:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if self.open then self.windowScale.Scale = self:_fit() end
+	end)
+	self:_pointer()
+	self:Show(true)
+	return self
+end
+
+function UI:_on(signal, fn)
+	local c = signal:Connect(function(...)
+		wake()
+		return fn(...)
+	end)
+	table.insert(self.conns, c)
+	return c
+end
+
+-- Keeps the window inside small game windows.
+function UI:_fit()
+	local v = self.gui.AbsoluteSize
+	if v.X < 50 or v.Y < 50 then return self.scale end
+	return math.min(self.scale, (v.X - 24) / W, (v.Y - 24) / H)
+end
+
+-- Input runs on one loop with its own hit test. Under Orchard, GuiButton.Activated and
+-- MouseButton1 events get lost at times, so the loop also polls the button state each frame.
+-- target = { obj, pad, press(x, y), move(x, y) }. Later targets sit on top of earlier ones.
+-- target.always = true is for objects outside the window. They work while the menu is hidden, and the window covers them.
+function UI:_target(obj, press, move, pad)
+	local t = { obj = obj, press = press, move = move, pad = pad or 0 }
+	table.insert(self.targets, t)
+	return t
+end
+
+function UI:_hit(x, y)
+	y -= GuiService:GetGuiInset().Y
+	local wp, ws = self.window.AbsolutePosition, self.window.AbsoluteSize
+	local open = self.window.Visible
+	local inside = open and x >= wp.X and x <= wp.X + ws.X and y >= wp.Y and y <= wp.Y + ws.Y
+	for i = #self.targets, 1, -1 do
+		local t = self.targets[i]
+		if t.always and inside or not t.always and not open or t.shown and not t.shown() then continue end
+		local p, sz = t.obj.AbsolutePosition, t.obj.AbsoluteSize
+		if x >= p.X and x <= p.X + sz.X and y >= p.Y - t.pad and y <= p.Y + sz.Y + t.pad then
+			local page = t.obj:FindFirstAncestorWhichIsA("ScrollingFrame")
+			if not page then return t end
+			local pp, ps = page.AbsolutePosition, page.AbsoluteSize
+			if page.Visible and y >= pp.Y and y <= pp.Y + ps.Y then return t end
+		end
+	end
+	return nil
+end
+
+function UI:Covers(x, y)
+	if not self.window.Visible then return false end
+	local p, sz = self.window.AbsolutePosition, self.window.AbsoluteSize
+	y -= GuiService:GetGuiInset().Y
+	return x >= p.X and x <= p.X + sz.X and y >= p.Y and y <= p.Y + sz.Y
+end
+
+function UI:_note(line)
+	table.insert(self.inputLog, string.format("%.2f %s", os.clock(), line))
+	if #self.inputLog > 80 then table.remove(self.inputLog, 1) end
+end
+
+-- Replaceable, so a test can feed positions into the same loop the real mouse uses.
+function UI.mouseAt()
+	local m = UIS:GetMouseLocation()
+	return m.X, m.Y
+end
+function UI.mouseDown() return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end
+
+function UI:_input()
+	local held, changedAt, active = false, 0, nil
+	local function press(source)
+		held, changedAt = true, os.clock()
+		local x, y = self.mouseAt()
+		active = self:_hit(x, y)
+		self:_note(string.format("press %s %d,%d %s", source, x, y, active and active.obj:GetFullName():match("[^.]+%.[^.]+$") or "none"))
+		-- A press outside the text box ends typing.
+		if self.typing and not (active and active.obj == self.typing.Parent) then self.typing:ReleaseFocus() end
+		if active and active.press then active.press(x, y) end
+		-- onWorld gets every press that lands on neither the window nor another target.
+		if not active and self.onWorld and not self:Covers(x, y) then self.onWorld(x, y) end
+	end
+	local function release(source)
+		held, changedAt, active = false, os.clock(), nil
+		self:_note("release " .. source)
+	end
+	self:_on(UIS.InputBegan, function(input)
+		if isPress(input) and (not held or os.clock() - changedAt > 0.08) then press("event") end
+	end)
+	self:_on(UIS.InputEnded, function(input)
+		if isPress(input) and held then release("event") end
+	end)
+	self:_on(RunService.Heartbeat, function()
+		local down = self.mouseDown()
+		-- Lets an event settle before the poll is trusted over it.
+		if down ~= held and os.clock() - changedAt > 0.05 then
+			if down then press("poll") else release("poll") end
+		end
+		if held and active and active.move then
+			active.move(self.mouseAt())
+		end
+	end)
+end
+
+-- A harpoon gun hides the cursor and draws a dot that sits under the menu. So the real cursor shows while it is
+-- over the menu, and hides again after that when the gun's dot is still on.
+function UI:_pointer()
+	local gui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+	local shown = false
+	function self.pointerOff()
+		if not shown then return end
+		shown = false
+		local dot = gui:FindFirstChild("HarpoonCrosshair")
+		if dot and dot.Enabled then UIS.MouseIconEnabled = false end
+	end
+	self:_on(RunService.Heartbeat, function()
+		if not self:Covers(self.mouseAt()) then return self.pointerOff() end
+		if not UIS.MouseIconEnabled then
+			UIS.MouseIconEnabled = true
+			shown = true
+		end
+	end)
+end
+
+function UI:_drag(handle)
+	local fx, fy, start
+	self:_target(handle, function(x, y) fx, fy, start = x, y, self.window.Position end, function(x, y)
+		local v = self.gui.AbsoluteSize
+		self.window.Position = UDim2.new(0.5, math.clamp(start.X.Offset + x - fx, -v.X / 2, v.X / 2),
+			0.5, math.clamp(start.Y.Offset + y - fy, -v.Y / 2, v.Y / 2))
+	end)
+end
+
+function UI:_bind()
+	CAS:UnbindAction(self.action)
+	CAS:BindActionAtPriority(self.action, function(_, state)
+		if self.capturing or UIS:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
+		-- The gap drops repeat events, so holding the key toggles once.
+		if state == Enum.UserInputState.Begin then
+			local gap = os.clock() - (self.keyAt or 0)
+			self.keyAt = os.clock()
+			if gap > 0.2 then
+				self:Show(not self.open)
+				self:_note("key " .. self.key .. " open=" .. tostring(self.open))
+			end
+		end
+		return Enum.ContextActionResult.Sink
+	end, false, 100000, Enum.KeyCode[self.key])
+	self.hint.Text = pretty(self.key) .. " to hide"
+end
+
+-- Hides at once and opens with a short pop.
+function UI:Show(on)
+	self.open = on
+	if not on and self.typing then self.typing:ReleaseFocus() end
+	local full = self:_fit()
+	self.window.Visible = on
+	self.windowScale.Scale = on and full * 0.97 or full
+	tween(self.windowScale, on and 0.14 or 0, { Scale = full })
+end
+
+function UI:SetSize(name)
+	self.scale = SIZES[name] or 1
+	tween(self.windowScale, 0.2, { Scale = self:_fit() })
+end
+
+function UI:SetStatus(label, busy)
+	self.busy = busy
+	if self.status.Text ~= label then self.status.Text = label end
+end
+
+function UI:Notify(message, seconds)
+	local toast = make("Frame", { BackgroundColor3 = COLOR.panel, Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = self.toasts },
+		{ corner(8) })
+	local stroke = make("UIStroke", { Color = COLOR.line, Transparency = 1, Parent = toast })
+	local label = text({ Text = message, TextTransparency = 1, FontFace = FONT.medium, TextSize = 15, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 1, 0), Parent = toast })
+	tween(toast, 0.2, { BackgroundTransparency = 0 })
+	tween(stroke, 0.2, { Transparency = 0 })
+	tween(label, 0.2, { TextTransparency = 0 })
+	task.delay(seconds or 3, function()
+		tween(toast, 0.2, { BackgroundTransparency = 1 })
+		tween(stroke, 0.2, { Transparency = 1 })
+		tween(label, 0.2, { TextTransparency = 1 })
+		task.wait(0.22)
+		toast:Destroy()
+	end)
+end
+
+function UI:Destroy()
+	for _, c in self.conns do pcall(function() c:Disconnect() end) end
+	pcall(function() CAS:UnbindAction(self.action) end)
+	pcall(self.pointerOff)
+	self.gui:Destroy()
+end
+
+---------------------------------------------------------------- tabs
+
+function UI:Tab(name)
+	local tab = setmetatable({ ui = self, name = name, count = 0 }, Tab)
+	tab.button = make("TextButton", {
+		Name = name, Text = "", BackgroundColor3 = COLOR.card, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = #self.tabs, Parent = self.nav,
+	}, { corner(8) })
+	tab.label = text({ Text = name, FontFace = FONT.medium, TextColor3 = COLOR.sub, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -20, 1, 0), Parent = tab.button })
+	tab.page = make("ScrollingFrame", {
+		Name = name, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 52), Size = UDim2.new(1, -4, 1, -60), Visible = false,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 4, ScrollBarImageColor3 = COLOR.raised, Parent = self.panel,
+	}, {
+		make("UIListLayout", { Padding = UDim.new(0, 16), SortOrder = Enum.SortOrder.LayoutOrder }),
+		make("UIPadding", { PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 14), PaddingBottom = UDim.new(0, 10) }),
+	})
+	self:_target(tab.button, function() self:Select(tab) end).shown = function() return tab.button.Visible end
+	self:_on(tab.button.MouseEnter, function()
+		if self.current ~= tab then tween(tab.label, 0.12, { TextColor3 = COLOR.text }) end
+	end)
+	self:_on(tab.button.MouseLeave, function()
+		if self.current ~= tab then tween(tab.label, 0.12, { TextColor3 = COLOR.sub }) end
+	end)
+	table.insert(self.tabs, tab)
+	if #self.tabs == 1 then self:Select(tab) end
+	return tab
+end
+
+-- A tab inside this one. Its button shows in the sidebar while you are in either of them.
+function Tab:Sub(name, short)
+	local sub = self.ui:Tab(name)
+	sub.parent = self
+	sub.label.Text, sub.label.Position, sub.label.Size = short or name, UDim2.fromOffset(28, 0), UDim2.new(1, -34, 1, 0)
+	sub.button.Visible = false
+	return sub
+end
+
+function UI:Select(tab)
+	self.current = tab
+	self.heading.Text = tab.name
+	for _, t in self.tabs do
+		local on = t == tab
+		t.page.Visible = on
+		if t.parent then t.button.Visible = on or t.parent == tab or t.parent == tab.parent end
+		tween(t.button, 0.15, { BackgroundTransparency = on and 0 or 1 })
+		tween(t.label, 0.15, { TextColor3 = on and COLOR.text or COLOR.sub })
+	end
+end
+
+function Tab:Section(title)
+	self.count += 1
+	local holder = make("Frame", { Name = title, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = self.count, Parent = self.page },
+		{ make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	local head = text({ Text = title, FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Parent = holder })
+	local card = make("Frame", { Name = "Card", BackgroundColor3 = COLOR.card, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = holder },
+		{ corner(8), make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
+	return setmetatable({ ui = self.ui, card = card, head = head, rows = 0 }, Section)
+end
+
+---------------------------------------------------------------- controls
+
+function Section:_row(opt, height, reserve)
+	self.rows += 1
+	local row = make("Frame", { Name = opt.name or "Row", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height), LayoutOrder = self.rows, Parent = self.card })
+	if self.rows > 1 then
+		make("Frame", { BackgroundColor3 = COLOR.line, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 1), Parent = row })
+	end
+	if opt.name then
+		local top = opt.desc and 10 or math.floor((height - 20) / 2)
+		text({ Text = opt.name, FontFace = FONT.medium, Position = UDim2.fromOffset(14, top), Size = UDim2.new(1, -(reserve + 28), 0, 20), Parent = row })
+		if opt.desc then
+			text({ Text = opt.desc, TextColor3 = COLOR.sub, TextSize = 14, Position = UDim2.fromOffset(14, 30), Size = UDim2.new(1, -(reserve + 28), 0, 18), Parent = row })
+		end
+	end
+	return row
+end
+
+function Section:Toggle(opt)
+	local row = self:_row(opt, opt.desc and 58 or 44, 48)
+	local pill = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(40, 22), Parent = row }, { corner(11) })
+	local knob = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = COLOR.foam, Parent = pill }, { corner(8) })
+	local obj = { value = opt.value and true or false }
+	local function draw(t)
+		tween(pill, t, { BackgroundColor3 = obj.value and COLOR.accent or COLOR.raised })
+		tween(knob, t, { Position = UDim2.new(0, obj.value and 21 or 3, 0.5, 0) })
+	end
+	function obj:Set(v)
+		if obj.value == v then return end
+		obj.value = v
+		draw(0.16)
+		opt.callback(v)
+	end
+	local hit = make("TextButton", { Name = "Hit", Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = row })
+	self.ui:_target(hit, function() obj:Set(not obj.value) end)
+	obj.hit = hit
+	draw(0)
+	return obj
+end
+
+function Section:Slider(opt)
+	local row = self:_row(opt, opt.desc and 84 or 66, 80)
+	local value = text({ FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 10), Size = UDim2.fromOffset(80, 20), Parent = row })
+	local hit = make("TextButton", { Name = "Hit", Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, -6), Size = UDim2.new(1, -28, 0, 24), Parent = row })
+	local track = make("Frame", { BackgroundColor3 = COLOR.raised, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 6), Parent = hit }, { corner(3) })
+	local fill = make("Frame", { BackgroundColor3 = COLOR.accent, Size = UDim2.fromScale(0, 1), Parent = track }, { corner(3) })
+	local knob = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = COLOR.foam, Parent = track }, { corner(8) })
+	local obj = {}
+	local function draw(t)
+		local a = (obj.value - opt.min) / (opt.max - opt.min)
+		value.Text = opt.format and opt.format(obj.value) or tostring(obj.value)
+		tween(fill, t, { Size = UDim2.fromScale(a, 1) })
+		tween(knob, t, { Position = UDim2.fromScale(a, 0.5) })
+	end
+	local function snap(v)
+		return math.clamp(opt.min + math.round((v - opt.min) / opt.step) * opt.step, opt.min, opt.max)
+	end
+	function obj:Set(v)
+		v = snap(v)
+		if obj.value == v then return end
+		obj.value = v
+		draw(0.08)
+		opt.callback(v)
+	end
+	local function at(x)
+		obj:Set(opt.min + (x - track.AbsolutePosition.X) / track.AbsoluteSize.X * (opt.max - opt.min))
+	end
+	self.ui:_target(hit, at, at, 8)
+	obj.hit = track
+	obj.value = snap(opt.value)
+	draw(0)
+	return obj
+end
+
+function Section:Choice(opt)
+	local width = #opt.options * 68
+	local row = self:_row(opt, opt.desc and 58 or 48, width)
+	local box = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(width, 30), BackgroundColor3 = COLOR.panel, Parent = row }, { corner(8) })
+	local obj, items = { value = opt.value, hits = {} }, {}
+	local function draw(t)
+		for name, b in items do
+			local on = name == obj.value
+			tween(b, t, { BackgroundTransparency = on and 0 or 1, TextColor3 = on and COLOR.text or COLOR.sub })
+		end
+	end
+	function obj:Set(v)
+		if obj.value == v then return end
+		obj.value = v
+		draw(0.15)
+		opt.callback(v)
+	end
+	for i, name in opt.options do
+		local b = make("TextButton", {
+			Text = name, FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, BackgroundColor3 = COLOR.raised, BackgroundTransparency = 1,
+			Position = UDim2.fromOffset((i - 1) * 68 + 3, 3), Size = UDim2.fromOffset(62, 24), Parent = box,
+		}, { corner(6) })
+		items[name] = b
+		obj.hits[name] = b
+		self.ui:_target(b, function() obj:Set(name) end, nil, 3)
+	end
+	draw(0)
+	return obj
+end
+
+function Section:_button(row, label, width)
+	local b = make("TextButton", {
+		Text = label, FontFace = FONT.medium, TextSize = 15, TextColor3 = COLOR.text, BackgroundColor3 = COLOR.raised,
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(width, 30), Parent = row,
+	}, { corner(8) })
+	self.ui:_on(b.MouseEnter, function() tween(b, 0.12, { BackgroundColor3 = COLOR.raised:Lerp(COLOR.text, 0.12) }) end)
+	self.ui:_on(b.MouseLeave, function() tween(b, 0.12, { BackgroundColor3 = COLOR.raised }) end)
+	return b
+end
+
+function Section:Button(opt)
+	local row = self:_row(opt, opt.desc and 58 or 48, 110)
+	local b = self:_button(row, opt.text or "Run", 104)
+	self.ui:_target(b, function() opt.callback() end, nil, 4)
+	return { hit = b, Set = function(_, v) b.Text = v end }
+end
+
+-- Small button on the right of the section title. Set(false) hides it.
+function Section:Action(opt)
+	local b = self:_button(self.head, opt.text, 84)
+	b.Position, b.Size = UDim2.new(1, 0, 0.5, 0), UDim2.fromOffset(84, 24)
+	b.Visible = false
+	self.ui:_target(b, function() opt.callback() end, nil, 4).shown = function() return b.Visible end
+	return { hit = b, Set = function(_, on) if b.Visible ~= on then b.Visible = on end end }
+end
+
+function Section:Keybind(opt)
+	local row = self:_row(opt, opt.desc and 58 or 48, 130)
+	local b = self:_button(row, pretty(opt.value), 124)
+	local obj = { value = opt.value, hit = b }
+	function obj:Set(v)
+		obj.value = v
+		b.Text = pretty(v)
+		opt.callback(v)
+	end
+	self.ui:_target(b, function()
+		self.ui.capturing = true
+		b.Text = "Press a key"
+	end, nil, 4)
+	self.ui:_on(UIS.InputBegan, function(input)
+		if not self.ui.capturing or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		local key = input.KeyCode
+		if key.Name:find("Shift") then return end -- repeats while held under Orchard, keep waiting
+		task.defer(function() self.ui.capturing = false end)
+		if key == Enum.KeyCode.Escape or key == Enum.KeyCode.Unknown then
+			b.Text = pretty(obj.value)
+		else
+			obj:Set(key.Name)
+		end
+	end)
+	return obj
+end
+
+function Section:Info(opt)
+	local row = self:_row(opt, 40, 150)
+	local v = text({ Text = tostring(opt.value or ""), FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(150, 20), Parent = row })
+	return { Set = function(_, s) if v.Text ~= s then v.Text = s end end }
+end
+
+-- Text box. callback(text) runs on every change.
+function Section:Input(opt)
+	local row = self:_row({}, 54, 0)
+	local field = make("Frame", { Name = "Field", BackgroundColor3 = COLOR.base, Position = UDim2.fromOffset(12, 9), Size = UDim2.new(1, -24, 0, 36), Parent = row }, { corner(8) })
+	local stroke = make("UIStroke", { Color = COLOR.line, Parent = field })
+	local box = make("TextBox", {
+		Text = opt.value or "", PlaceholderText = opt.placeholder or "", PlaceholderColor3 = COLOR.sub, TextColor3 = COLOR.text, FontFace = FONT.medium, TextSize = 16,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundTransparency = 1, ClipsDescendants = true,
+		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -84, 1, 0), Parent = field,
+	})
+	local clear = make("TextButton", {
+		Name = "Clear", Text = "Clear", FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 64, 1, 0), Visible = box.Text ~= "", Parent = field,
+	})
+	local obj, quiet = { hit = field, box = box, clear = clear }, nil
+	self.ui:_on(box.Focused, function()
+		self.ui.typing = box
+		tween(stroke, 0.12, { Color = COLOR.accent })
+	end)
+	self.ui:_on(box.FocusLost, function()
+		if self.ui.typing == box then self.ui.typing = nil end
+		tween(stroke, 0.12, { Color = COLOR.line })
+	end)
+	-- Under Orchard key presses do not always reach a text box as letters. When a key changes nothing,
+	-- the letter goes in from here. The first letter the box adds by itself turns this off.
+	-- Change signals arrive late in this game, so own changes are told apart by their text.
+	local own, native = box.Text, false
+	local function put(v)
+		own = v
+		box.Text = v
+		-- The box limits the cursor to its old text until the next frame.
+		task.delay(0, function()
+			if box:IsFocused() then box.CursorPosition = #box.Text + 1 end
+		end)
+	end
+	self.ui:_on(UIS.InputBegan, function(input)
+		if native or input.UserInputType ~= Enum.UserInputType.Keyboard or not box:IsFocused() then return end
+		local v = input.KeyCode.Value
+		local char = (v >= 97 and v <= 122 or v >= 48 and v <= 57 or v == 32 or v == 39 or v == 45) and string.char(v) or nil
+		if not char then return end
+		task.delay(0.08, function()
+			if not native and box:IsFocused() then put(box.Text .. char) end
+		end)
+	end)
+	self.ui:_on(box:GetPropertyChangedSignal("Text"), function()
+		if box.Text ~= own and box:IsFocused() then
+			-- Backspace always works by itself, so only added letters count.
+			if #box.Text > #own then native = true end
+			own = box.Text
+		end
+		clear.Visible = box.Text ~= ""
+		if box.Text ~= quiet then opt.callback(box.Text) end
+		quiet = nil
+	end)
+	self.ui:_target(field, function() if not box:IsFocused() then box:CaptureFocus() end end)
+	self.ui:_target(clear, function() put("") end).shown = function() return clear.Visible end
+	-- Changes the text without running the callback.
+	function obj:Set(v)
+		if box.Text == v then return end
+		quiet = v
+		put(v)
+	end
+	return obj
+end
+
+-- Picture with a title, two lines and a value on the right.
+function Section:Card(opt)
+	local row = self:_row({}, 84, 0)
+	local pic = make("ImageLabel", { BackgroundColor3 = COLOR.base, Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(60, 60), ScaleType = Enum.ScaleType.Fit, Parent = row }, { corner(8) })
+	local title = text({ FontFace = FONT.bold, TextSize = 18, Text = "", Position = UDim2.fromOffset(86, 11), Size = UDim2.new(1, -210, 0, 22), Parent = row })
+	local right = text({ FontFace = FONT.bold, TextSize = 15, Text = "", TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 11), Size = UDim2.fromOffset(110, 22), Parent = row })
+	local line1 = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, Position = UDim2.fromOffset(86, 34), Size = UDim2.new(1, -100, 0, 18), Parent = row })
+	local line2 = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, Position = UDim2.fromOffset(86, 53), Size = UDim2.new(1, -100, 0, 18), Parent = row })
+	if opt.callback then self.ui:_target(row, function() opt.callback() end) end
+	return { hit = row, Set = function(_, v)
+		local function put(o, p, x) if o[p] ~= x then o[p] = x end end
+		put(pic, "Image", v.image or "") put(title, "Text", v.title or "") put(title, "TextColor3", v.color or COLOR.text)
+		put(line1, "Text", v.line1 or "") put(line2, "Text", v.line2 or "") put(right, "Text", v.right or "")
+	end }
+end
+
+-- Clickable rows. Set takes { { value, left, right, color, on } }.
+function Section:Picks(opt)
+	local obj, rows = { rows = {} }, {}
+	for i = 1, opt.max do
+		local row = self:_row({}, 36, 0)
+		local r = {
+			frame = row,
+			dot = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(8, 8), Parent = row }, { corner(4) }),
+			left = text({ TextSize = 15, Text = "", Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -196, 1, 0), Parent = row }),
+			right = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.fromOffset(150, 36), Parent = row }),
+		}
+		rows[i], obj.rows[i] = r, r
+		self.ui:_target(row, function() if r.value then opt.callback(r.value) end end).shown = function() return row.Visible end
+	end
+	function obj:Set(list)
+		for i, r in rows do
+			local d = list[i]
+			r.value = d and d.value
+			local first = i == 1 and not d
+			r.frame.Visible = d ~= nil or first
+			r.dot.Visible = d ~= nil
+			r.left.Position = UDim2.fromOffset(d and 32 or 14, 0)
+			local left, right = d and d.left or first and opt.empty or "", d and d.right or ""
+			if r.left.Text ~= left then r.left.Text = left end
+			if r.right.Text ~= right then r.right.Text = right end
+			r.left.TextColor3 = first and COLOR.sub or d and d.on and COLOR.accent or COLOR.text
+			if d then r.dot.BackgroundColor3 = d.color or COLOR.sub end
+		end
+	end
+	obj:Set({})
+	return obj
+end
+
+function Section:List(opt)
+	local rows, data = {}, {}
+	for i = 1, opt.max do
+		local row = self:_row({}, 36, 0)
+		row.Visible = i == 1
+		rows[i] = {
+			frame = row,
+			left = text({ TextSize = 15, Text = i == 1 and opt.empty or "", TextColor3 = i == 1 and COLOR.sub or COLOR.text, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -168, 1, 0), Parent = row }),
+			right = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.fromOffset(140, 36), Parent = row }),
+		}
+	end
+	return { Push = function(_, left, right)
+		table.insert(data, 1, { left, right })
+		data[opt.max + 1] = nil
+		for i, d in data do
+			rows[i].frame.Visible = true
+			rows[i].left.Text, rows[i].right.Text = d[1], d[2]
+			rows[i].left.TextColor3 = COLOR.text
+		end
+	end }
+end
+
+-- Wrapped lines of text. Set takes a list of strings.
+function Section:Notes(opt)
+	local rows = {}
+	for i = 1, opt.max do
+		self.rows += 1
+		local row = make("Frame", { Name = "Note", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = self.rows, Visible = false, Parent = self.card },
+			{ make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }) })
+		make("Frame", { BackgroundColor3 = COLOR.accent, AnchorPoint = Vector2.new(0, 0), Position = UDim2.fromOffset(14, 6), Size = UDim2.fromOffset(6, 6), Parent = row }, { corner(3) })
+		local label = text({ TextSize = 15, Text = "", Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -46, 0, 0), TextYAlignment = Enum.TextYAlignment.Top, Parent = row })
+		label.TextTruncate, label.TextWrapped, label.AutomaticSize = Enum.TextTruncate.None, true, Enum.AutomaticSize.Y
+		rows[i] = { frame = row, label = label }
+	end
+	return { rows = rows, Set = function(_, list)
+		for i, r in rows do
+			local s = list[i]
+			if r.label.Text ~= (s or "") then r.label.Text = s or "" end
+			if r.frame.Visible ~= (s ~= nil) then r.frame.Visible = s ~= nil end
+		end
+	end }
+end
+
+-- Draws regions to scale from their world position. North (-Z) is up.
+function Section:Map(opt)
+	local WIDTH, EDGE = 432, 26
+	local x0, x1, z0, z1 = math.huge, -math.huge, math.huge, -math.huge
+	for _, r in opt.regions do
+		x0, x1 = math.min(x0, r.x - r.w / 2), math.max(x1, r.x + r.w / 2)
+		z0, z1 = math.min(z0, r.z - r.d / 2), math.max(z1, r.z + r.d / 2)
+	end
+	local k = (WIDTH - EDGE * 2) / (x1 - x0)
+	local height = math.ceil((z1 - z0) * k + EDGE * 2)
+	local function at(x, z) return EDGE + (x - x0) * k, EDGE + (z - z0) * k end
+
+	self.rows += 1
+	local sea = make("Frame", { Name = "Map", BackgroundColor3 = COLOR.sea, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, height), LayoutOrder = self.rows, Parent = self.card }, { corner(8) })
+	local obj, pins = { hits = {} }, {}
+	local world = make("Frame", { Name = "World", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = sea })
+	local sorted = table.clone(opt.regions)
+	table.sort(sorted, function(a, b) return a.w * a.d > b.w * b.d end) -- small islands go on top
+	for i, r in sorted do
+		local px, py = at(r.x, r.z)
+		local w, d = math.max(r.w * k * 0.8, 9), math.max(r.d * k * 0.8, 9)
+		local land = make("Frame", {
+			Name = r.name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(px, py), Size = UDim2.fromOffset(w, d),
+			BackgroundColor3 = COLOR.land, ZIndex = 2, Parent = world,
+		}, { make("UICorner", { CornerRadius = UDim.new(0.42, 0) }), make("UIStroke", { Color = COLOR.land, Transparency = 0.7, Thickness = 3 }) })
+		local label = r.label and text({
+			Text = r.label, TextSize = 13, FontFace = FONT.medium, TextXAlignment = Enum.TextXAlignment.Center, AnchorPoint = Vector2.new(0.5, r.above and 1 or 0),
+			Position = UDim2.fromOffset(px + (r.shift or 0), py + (d / 2 + 3) * (r.above and -1 or 1)), Size = UDim2.fromOffset(110, 14), ZIndex = 3, Parent = world,
+		})
+		local hit = make("TextButton", {
+			Name = "Hit", Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(px, py),
+			Size = UDim2.fromOffset(math.max(w + 6, 20), math.max(d + 6, 20)), ZIndex = 5, Parent = world,
+		})
+		local pin = { region = r, land = land, label = label, hit = hit }
+		pins[i], obj.hits[r.name] = pin, hit
+		self.ui:_target(hit, function() opt.callback(r) end).shown = function() return not obj.view end
+	end
+
+	-- Zoomed view. The image is drawn at two thirds of its shown size and scaled up.
+	local IW, IH = 288, math.floor(height / 1.5)
+	local detail = make("ImageButton", { Name = "Detail", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false, Parent = sea }, { corner(8) })
+	local title = text({ TextSize = 18, FontFace = FONT.bold, Position = UDim2.fromOffset(14, 10), Size = UDim2.new(1, -28, 0, 20), ZIndex = 6, Parent = detail })
+	make("UIStroke", { Color = COLOR.base, Thickness = 1.5, Transparency = 0.3, Parent = title })
+	local dock = make("Frame", {
+		Name = "Dock", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(9, 9), BackgroundColor3 = COLOR.foam, Visible = false, ZIndex = 4, Parent = detail,
+	}, { corner(3), make("UIStroke", { Color = COLOR.base, Thickness = 2 }) })
+	local dockLabel = text({ Text = "Dock", TextSize = 13, FontFace = FONT.bold, Position = UDim2.fromOffset(14, -3), Size = UDim2.fromOffset(40, 15), ZIndex = 5, Parent = dock })
+	make("UIStroke", { Color = COLOR.base, Thickness = 1.5, Transparency = 0.3, Parent = dockLabel })
+	local image
+	local function toView(x, z)
+		local v = obj.view
+		local s = WIDTH / v.span
+		return WIDTH / 2 + (x - v.x) * s, height / 2 + (z - v.z) * s
+	end
+	local function toWorld(mx, my)
+		local v, p, sz = obj.view, detail.AbsolutePosition, detail.AbsoluteSize
+		return v.x + ((mx - p.X) / sz.X - 0.5) * v.span, v.z + ((my - GuiService:GetGuiInset().Y - p.Y) / sz.Y - 0.5) * v.span * height / WIDTH
+	end
+	obj.toWorld = toWorld
+	local function full(r) return math.max(r.w, r.d * WIDTH / height) * 1.12 end
+	local function open(r, x, z, span)
+		if not image then
+			local ok, e = pcall(function()
+				image = game:GetService("AssetService"):CreateEditableImage({ Size = Vector2.new(IW, IH) })
+				detail.ImageContent = Content.fromObject(image)
+			end)
+			if not ok then return self.ui:Notify("Graft cannot draw the zoomed map", 3) end
+		end
+		local v = { region = r, x = x, z = z, span = span, w = IW, h = IH, whole = span == full(r) }
+		obj.view = v
+		title.Text = r.name
+		world.Visible, detail.Visible = false, true
+		dock.Visible = false
+		if obj.dock and obj.dock[1] == r then obj:Dock(obj.dock[2], obj.dock[3]) end
+		obj.button.Text = "Zoom out"
+		-- Called with a dot, because Graft rejects the colon form on image objects.
+		local write = image.WritePixelsBuffer
+		local function put(px, py, w, h, pixels) write(image, Vector2.new(px, py), Vector2.new(w, h), pixels) end
+		task.spawn(opt.draw, v, put, function() return obj.view == v end)
+	end
+	function obj:Zoom(r)
+		if r then return open(r, r.x, r.z, full(r)) end
+		obj.view = nil
+		world.Visible, detail.Visible = true, false
+	end
+	function obj:Dock(x, z)
+		obj.dock = { obj.view.region, x, z }
+		local px, py = toView(x, z)
+		dock.Position = UDim2.fromOffset(px, py)
+		dock.Visible = px > 4 and px < WIDTH - 4 and py > 4 and py < height - 4
+	end
+	self.ui:_target(detail, function(mx, my)
+		local x, z = toWorld(mx, my)
+		opt.spot(obj.view.region, x, z)
+	end).shown = function() return obj.view ~= nil end
+
+	local wheelAt = 0
+	self.ui:_on(UIS.InputChanged, function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseWheel or os.clock() - wheelAt < 0.3 or not self.ui.window.Visible then return end
+		local mx, my = self.ui.mouseAt()
+		local t = self.ui:_hit(mx, my)
+		if not t then return end
+		obj:Wheel(input.Position.Z, t.obj, mx, my)
+	end)
+	-- Up goes in, twice as close each step. Down goes back out, then returns to the world map.
+	function obj:Wheel(dir, over, mx, my)
+		local v = obj.view
+		if not v then
+			if dir > 0 and obj.hover then wheelAt = os.clock() obj:Zoom(obj.hover) end
+			return
+		end
+		if over ~= detail then return end
+		wheelAt = os.clock()
+		local r, most = v.region, full(v.region)
+		if dir > 0 then
+			local span = math.max(v.span / 2, 220)
+			if span == v.span then return end
+			local x, z = toWorld(mx, my)
+			open(r, x, z, span)
+		elseif v.span < most then
+			local span = math.min(v.span * 2, most)
+			local at = span == most and r or v
+			open(r, at.x, at.z, span)
+		else
+			obj:Zoom(nil)
+		end
+	end
+
+	local you = make("Frame", {
+		Name = "You", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = COLOR.accent, ZIndex = 4, Parent = sea,
+	}, { corner(5), make("UIStroke", { Color = COLOR.foam, Thickness = 2 }) })
+	local flag = make("Frame", {
+		Name = "Mark", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = COLOR.foam, Visible = false, ZIndex = 5, Parent = sea,
+	}, { corner(6), make("UIStroke", { Color = COLOR.accent, Thickness = 3 }) })
+	-- Mark(x, z) pins one spot, Mark() removes it.
+	function obj:Mark(x, z)
+		obj.marked = x and { x, z } or nil
+		flag.Visible = x ~= nil
+		if not x then return end
+		local px, py = at(x, z)
+		if obj.view then px, py = toView(x, z) end
+		flag.Position = UDim2.fromOffset(math.clamp(px, 9, WIDTH - 9), math.clamp(py, 9, height - 9))
+	end
+	function obj:You(x, z)
+		if obj.marked then obj:Mark(obj.marked[1], obj.marked[2]) end
+		local px, py = at(x, z)
+		if obj.view then px, py = toView(x, z) end
+		you.Position = UDim2.fromOffset(math.clamp(px, 8, WIDTH - 8), math.clamp(py, 8, height - 8))
+		local near
+		for _, r in opt.regions do
+			local d = (r.x - x) ^ 2 + (r.z - z) ^ 2
+			if not near or d < near[1] then near = { d, r } end
+		end
+		obj.near = near and near[2]
+		local target = obj.last or obj.near
+		local label = obj.view and "Zoom out" or target and "Zoom to " .. (target.label or target.name) or "Zoom in"
+		if obj.button.Text ~= label then obj.button.Text = label end
+	end
+
+	local row = self:_row({}, 48, 0)
+	local note = text({ Text = "", TextColor3 = COLOR.sub, TextSize = 15, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -198, 1, 0), Parent = row })
+	obj.button = self:_button(row, "Zoom in", 160)
+	self.ui:_target(obj.button, function()
+		if obj.view then obj:Zoom(nil) else
+			local r = obj.last or obj.near
+			if r then obj:Zoom(r) end
+		end
+	end, nil, 4)
+	function obj:Note(s) if note.Text ~= s then note.Text = s end end
+
+	-- Polled like the clicks, because hover events get lost under Orchard too.
+	self.ui:_on(RunService.Heartbeat, function()
+		local over
+		if self.ui.window.Visible and sea:FindFirstAncestorWhichIsA("ScrollingFrame").Visible then
+			local t = self.ui:_hit(self.ui.mouseAt())
+			for _, p in pins do if t and t.obj == p.hit then over = p break end end
+		end
+		if obj.pin == over then return end
+		for _, p in { obj.pin or false, over or false } do
+			if p then
+				local on = p == over
+				tween(p.land, 0.12, { BackgroundColor3 = on and COLOR.accent or COLOR.land })
+				if p.label then tween(p.label, 0.12, { TextColor3 = on and COLOR.foam or COLOR.text }) end
+			end
+		end
+		obj.pin, obj.hover = over, over and over.region
+		obj.last = obj.hover or obj.last
+	end)
+	return obj
+end
+
+-- Every public call works from any thread.
+local function waking(fn)
+	return function(...)
+		wake()
+		return fn(...)
+	end
+end
+for _, class in { UI, Tab, Section } do
+	for name, fn in table.clone(class) do
+		if type(fn) == "function" and name:match("^%u") and name ~= "Covers" then
+			if class ~= Section then
+				class[name] = waking(fn)
+			else
+				class[name] = function(...)
+					wake()
+					local obj = fn(...)
+					for k, f in table.clone(obj) do
+						if type(f) == "function" and type(k) == "string" and k:match("^%u") then obj[k] = waking(f) end
+					end
+					return obj
+				end
+			end
+		end
+	end
+end
+
+return UI
+end)()
+
+local conns = {}
+local A = { cfg = cfg, alive = true, history = {}, logs = {}, shakePhases = {} }
+G.FischAuto = A
+
+local function log(...)
+	local parts = table.pack(...)
+	for i = 1, parts.n do parts[i] = tostring(parts[i]) end
+	local line = table.concat(parts, " ")
+	table.insert(A.logs, line)
+	if #A.logs > 200 then table.remove(A.logs, 1) end
+	if cfg.log then print("[fisch]", line) end
+end
+
+---------------------------------------------------------------- memory search
+
+-- A full search takes about 0.5s, which freezes the game when done in one frame.
+-- This spreads it out, so call it from a thread that is allowed to yield.
+local BUDGET = 0.003
+local function searchFunctions(name, accept)
+	local list, from = getgc(), os.clock()
+	for i, f in list do
+		if type(f) == "function" and debug.info(f, "n") == name and islclosure(f) and accept(f) then return f end
+		if i % 64 == 0 and os.clock() - from > BUDGET then
+			RunService.Heartbeat:Wait()
+			if not A.alive then return nil end
+			from = os.clock()
+		end
+	end
+	return nil
+end
+
+-- Natural play: everything the server times or counts gets its own random draw.
+local dice = Random.new()
+local function chance(percent) return dice:NextNumber(0, 100) < percent end
+-- Mostly short waits with a few long ones, like a person.
+local function pause(low, high) return low + (high - low) * dice:NextNumber() ^ 2 end
+
+---------------------------------------------------------------- cast
+
+-- values.state on the rod: 3 = ready, 4 = casting, 5 = bobber out, 6 = shaking, 7 to 9 = reeling
+local READY, CASTING, SEARCHING = 3, 4, 5
+-- The perfect window starts at 96 minus twice the bar's step. The step is at least 1.5, so 93 is always inside.
+local PERFECT = 93
+local STUCK = 12 -- seconds with the bobber out and no bite phase, normal is about 1
+local CLICK = { UserInputType = Enum.UserInputType.MouseButton1, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown }
+local castRod, castFn, castState
+A.casts, A.recasts = 0, 0
+
+local function heldRod()
+	local tool = player.Character and player.Character:FindFirstChildOfClass("Tool")
+	local values = tool and tool:FindFirstChild("values")
+	local state = values and values:FindFirstChild("state")
+	if state and tool:FindFirstChild("rodClient") then return tool, state end
+	return nil
+end
+
+-- Each rod runs its own copy of the handler, so match on the tool it holds.
+local function findCast(tool)
+	if castRod == tool then return castFn ~= nil end
+	castRod, castFn, castState = nil, nil, nil
+	local st
+	local f = searchFunctions("handleInput", function(f)
+		local mine = false
+		st = nil
+		for _, u in debug.getupvalues(f) do
+			if u == tool then mine = true end
+			if type(u) == "table" and rawget(u, "power") ~= nil then st = u end
+		end
+		return mine and st ~= nil
+	end)
+	if not f then return false end
+	castRod, castFn, castState = tool, f, st
+	return true
+end
+
+local function click()
+	task.spawn(function()
+		local ok, e = pcall(castFn, CLICK, false, true)
+		if not ok then log("cast handler error", e) end
+	end)
+end
+
+local function doCast(state)
+	local st, from = castState, os.clock()
+	A.charging = true
+	st.power = 0 -- the last cast leaves its value here
+	-- The game's window never opens below 90, so 88 and less is always a normal cast. 74 still reaches the water.
+	local aim = cfg.natural and not chance(cfg.perfectCast) and dice:NextNumber(74, 88) or PERFECT
+	click()
+	while A.alive and st.power < aim and os.clock() - from < 4 do
+		if st.power == 0 and os.clock() - from > 1 then break end -- the game refused the click
+		RunService.Heartbeat:Wait()
+	end
+	local power = st.power
+	st.mb1down = false
+	A.charging = false
+	from = os.clock()
+	while A.alive and state.Value <= READY and os.clock() - from < 2 do task.wait() end
+	if state.Value > READY then
+		A.casts += 1
+		log(string.format("cast %d, power %.0f", A.casts, power))
+		return true
+	end
+	log(string.format("cast refused, power %.0f", power))
+	return false
+end
+
+task.spawn(function()
+	local readySince, outSince
+	local extra = 0
+	while A.alive do
+		task.wait(0.1)
+		local tool, state = heldRod()
+		A.noRod = tool == nil
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		if not (cfg.cast or A.forceCast) or A.selling or not tool or not hum or hum.Health <= 0 then
+			readySince, outSince = nil, nil
+			continue
+		end
+		local now = os.clock()
+		if state.Value == READY then
+			outSince = nil
+			readySince = readySince or now
+			local still = hum.MoveDirection.Magnitude < 0.1 and hum:GetState() ~= Enum.HumanoidStateType.Swimming
+			if not still then
+				readySince = now
+			elseif now - readySince >= cfg.castDelay + (cfg.natural and extra or 0) then
+				extra = pause(0.4, 2.5)
+				local found = findCast(tool)
+				-- The first search takes a moment, so check the rod is still held and ready.
+				if found and (heldRod() ~= tool or state.Value ~= READY or not (cfg.cast or A.forceCast) or A.selling) then
+					readySince = nil
+					continue
+				end
+				if found and not castState.mb1down then
+					if not doCast(state) then task.wait(1) end
+				else
+					task.wait(1)
+				end
+				readySince = nil
+			end
+		elseif state.Value == SEARCHING then
+			readySince = nil
+			outSince = outSince or now
+			-- A bobber on land never gets a bite, so pull it back.
+			if now - outSince > STUCK and findCast(tool) then
+				A.recasts += 1
+				log("no bite, pulling the bobber back")
+				click()
+				outSince = nil
+				task.wait(1)
+			end
+		else
+			readySince, outSince = nil, nil
+		end
+	end
+end)
+
+---------------------------------------------------------------- shake
+
+local VIM = game:GetService("VirtualInputManager")
+local shakeGui, shakeButton, shakeStart, shakeFn, shakeOrigin, shakeKeyAt
+local shakeAt, shakeNext = 0, 0
+
+-- getconnections and firesignal do not reach the button, so its handler gets called directly.
+-- The game passes that handler to Trove:Connect when the popup opens, and this keeps a copy.
+local ShakeTrove = require(RS.client.legacyControllers.LureShakeController).Trove
+local troveConnect = ShakeTrove.Connect
+local seenShake
+local function watchConnect(self, signal, fn, ...)
+	if type(fn) == "function" and debug.info(fn, "n") == "onShake" then seenShake = fn end
+	return troveConnect(self, signal, fn, ...)
+end
+rawset(ShakeTrove, "Connect", watchConnect)
+
+local function ownsButton(f, button)
+	for _, u in debug.getupvalues(f) do
+		if u == button then return true end
+	end
+	return false
+end
+
+-- Covers a popup that was open before the script loaded.
+local shakeSearching = false
+local function searchHandler(gui, button)
+	shakeSearching = true
+	task.spawn(function()
+		local ok, f = pcall(searchFunctions, "onShake", function(f) return ownsButton(f, button) end)
+		shakeSearching = false
+		if shakeGui ~= gui then return end
+		if ok and f then
+			shakeFn = f
+		else
+			log("shake handler not found, using Return key", ok and "" or f)
+		end
+	end)
+end
+
+local function sendReturn(down)
+	for _ = 1, 6 do
+		wake()
+		if pcall(VIM.SendKeyEvent, VIM, down, Enum.KeyCode.Return, false, game) then return true end
+		task.wait()
+	end
+	return false
+end
+
+local function pressKey()
+	task.spawn(function()
+		if not sendReturn(true) then return end
+		task.wait(0.03)
+		sendReturn(false)
+	end)
+end
+A.pressKey = pressKey
+
+local function trackShake(gui)
+	if gui.Name ~= "shakeui" or not gui:IsA("ScreenGui") then return end
+	shakeGui, shakeButton, shakeStart = gui, nil, os.clock()
+	shakeFn, shakeOrigin, shakeKeyAt = nil, nil, 0
+	A.shakeMoved, A.shakeMethod = false, nil
+	shakeNext = os.clock() + pause(0.25, 0.6) -- time to notice the popup
+end
+
+local playerGui = player:WaitForChild("PlayerGui")
+for _, d in playerGui:GetDescendants() do trackShake(d) end
+table.insert(conns, playerGui.DescendantAdded:Connect(trackShake))
+
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	wake()
+	if not shakeGui then return end
+	if not shakeGui:IsDescendantOf(playerGui) then
+		A.lastShake = os.clock() - shakeStart
+		table.insert(A.shakePhases, A.lastShake)
+		log(string.format("shake phase %.2fs, method %s, button moved %s", A.lastShake, tostring(A.shakeMethod), tostring(A.shakeMoved)))
+		shakeGui, shakeButton, shakeFn = nil, nil, nil
+		return
+	end
+	if not (cfg.shake or A.hunting) or not shakeGui.Enabled then return end
+	if not shakeButton then
+		shakeButton = shakeGui:FindFirstChildWhichIsA("GuiButton", true)
+		if not shakeButton then return end
+		shakeOrigin = shakeButton.Position
+		if seenShake and ownsButton(seenShake, shakeButton) then
+			shakeFn = seenShake
+		else
+			A.searches = (A.searches or 0) + 1
+			searchHandler(shakeGui, shakeButton)
+		end
+	end
+	if shakeButton.Position ~= shakeOrigin then A.shakeMoved = true end
+	if shakeSearching then return end
+	if cfg.natural then
+		if os.clock() < shakeNext then return end
+		shakeNext = os.clock() + math.max(1 / cfg.shakeRate, 0.26) * dice:NextNumber(1, 1.6)
+	elseif cfg.shakeRate < 4 then
+		if os.clock() - shakeAt < 1 / cfg.shakeRate then return end
+		shakeAt = os.clock()
+	end
+	if shakeFn then
+		A.shakeMethod = "handler"
+		local ok, e = pcall(shakeFn)
+		if not ok then
+			log("shake handler error, using Return key", e)
+			shakeFn = nil
+		end
+	elseif os.clock() - shakeKeyAt > 0.27 then
+		A.shakeMethod = "key"
+		shakeKeyAt = os.clock()
+		pressKey()
+	end
+end))
+
+---------------------------------------------------------------- reel
+
+local function smoothDamp(cur, target, vel, smooth, dt)
+	smooth = math.max(1e-4, smooth)
+	local omega = 2 / smooth
+	local x = omega * dt
+	local e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+	local change = cur - target
+	local temp = (vel + omega * change) * dt
+	return target + (change + temp) * e, (vel - omega * temp) * e
+end
+
+local STEP, STEPS = 1 / 30, 36
+-- Each plan is {first switch step, second switch step}.
+local PLANS = {}
+for _, a in { 1, 2, 3, 5, 7, 10, 14, 19, 26 } do
+	for _, b in { 3, 7, 12, 20, 36 } do
+		table.insert(PLANS, { a, a + b })
+	end
+end
+
+local function rollout(r, rod, path, first, s1, s2, limit)
+	local half = r.barSize / 2
+	local lo, hi = r.minBarPosition + half, r.maxBarPosition - half
+	local pos, vel, acc = r.barPosition, rod.CurrentVelocity, rod.CurrentAcceleration
+	local top = r.barMoveSpeed * math.clamp(r.accel, -1, 1) * 1.5
+	local smooth = 0.85 / math.sqrt(math.max(math.abs(r.accel), 1e-6))
+	local legacy, bounce = rod.SimulateLegacyPhysics, rod.BarElasticity
+	local dir, cost = rod.CurrentInputDirection, 0
+	for i = 1, STEPS do
+		local want = (i <= s1 or i > s2) and first or -first
+		if want ~= dir then
+			dir = want
+			if legacy then acc = 0 end
+		end
+		local target = dir * top
+		if (pos <= lo and target < 0) or (pos >= hi and target > 0) then target = 0 end
+		vel, acc = smoothDamp(vel, target, acc, smooth, STEP)
+		pos = pos + vel * STEP
+		if pos <= lo then
+			pos = lo
+			if vel < 0 then vel = -vel * bounce end
+		elseif pos >= hi then
+			pos = hi
+			if vel > 0 then vel = -vel * bounce end
+		end
+		local err = math.abs(path[i] - pos)
+		cost = cost + err * err * 0.5
+		local out = err - half * 0.85
+		if out > 0 then cost = cost + (1 + out * 6) * (1.4 - i / STEPS) end
+		if cost >= limit then return cost end
+	end
+	return cost
+end
+
+-- Predicts the fish position for the next STEPS steps, future jumps included.
+local function fishPath(r)
+	local fish = r.core.fish
+	local path = table.create(STEPS)
+	local p, v = r.fishPosition, fish.CurrentVelocity
+	if fish.Disabled or fish.MovementPaused or tick() < r.frozenUntil then
+		for i = 1, STEPS do path[i] = p end
+		return path
+	end
+	local target, moveTime, maxSpeed = fish.CurrentTarget, fish.CurrentMoveTime, fish.CurrentMaxSpeed
+	local behavior = fish.MovementBehavior
+	local rng, nextMove
+	if fish.MovementBehaviorEnabled and behavior and behavior.Name == "Default" then
+		rng, nextMove = fish.random:Clone(), behavior.NextMovement
+	end
+	local res = math.max(r.resilience, 20) / 100
+	local span = math.max(res, 0.8) * 0.8
+	local dt = STEP / r.movementfactor
+	for i = 1, STEPS do
+		if rng then
+			nextMove = nextMove - dt
+			if nextMove <= 0 then
+				local a = math.max(r.minFishPosition, p - span / 2)
+				local b = math.min(r.maxFishPosition, p + span / 2)
+				local room = r.maxFishPosition - r.minBarPosition
+				if b - a < span and b - a < room then
+					if room <= span then
+						a, b = r.minFishPosition, r.maxFishPosition
+					else
+						local extra = span - (b - a)
+						if r.minFishPosition + room / 2 < p then
+							b = math.min(r.maxFishPosition, b + extra)
+						else
+							a = math.max(r.minFishPosition, a - extra)
+						end
+					end
+				end
+				target = rng:NextNumber(a, b)
+				moveTime = rng:NextNumber(res * 1.3, res * 3.5) * r.movementfactor
+				v = (target - p) / res
+				nextMove = nextMove + rng:NextNumber(res * 2, res * 2.5) / r.moveIntervalFactor
+			end
+		end
+		p, v = TweenService:SmoothDamp(p, target, v, moveTime, maxSpeed, dt)
+		p = math.clamp(p, 0, 1)
+		path[i] = p
+	end
+	return path
+end
+
+local function steer(r)
+	local rod = r.core.rod
+	if not r.active or rod.Disabled or rod.Paused or r.barSize >= r.maxBarPosition - r.minBarPosition then return end
+	local path = fishPath(r)
+	local bestDir, best = rod.CurrentInputDirection, math.huge
+	for _, first in { bestDir, -bestDir } do
+		for _, plan in PLANS do
+			local c = rollout(r, rod, path, first, plan[1], plan[2], best)
+			if c < best then best, bestDir = c, first end
+		end
+	end
+	if bestDir ~= rod.CurrentInputDirection then
+		if bestDir == 1 then rod:InputBegan() else rod:InputEnded() end
+	end
+end
+
+-- Lets the fish leave the bar for a moment, which is how a person loses a perfect. Returns true while it does.
+-- It waits for enough progress that the slip never risks the fish.
+local function slip(r, rec)
+	if not rec.slipAt or rec.slipped then return false end
+	local rod = r.core.rod
+	if rec.slipping then
+		if not r.onbar or os.clock() - rec.slipping > 0.8 or r.progress < 30 then
+			rec.slipped, rec.slipping = r.onbar and "stayed on" or "off", nil
+			return false
+		end
+	else
+		if r.progress < rec.slipAt then return false end
+		local cost = 12 * r.progressLossMultiplier / math.max(r.trueprogressefficiency, 0.01) * rec.speed
+		if r.progress - cost < 25 then return false end
+		-- Leaves on the side with room to get off the fish, the nearer one first.
+		local half = r.barSize / 2
+		local bar, fish = r.barPosition, r.fishPosition
+		local left, right = bar + half - fish, fish - (bar - half)
+		local canLeft, canRight = bar - half - r.minBarPosition > left + 0.02, r.maxBarPosition - bar - half > right + 0.02
+		if not canLeft and not canRight then return false end
+		rec.slipDir = canLeft and (not canRight or left < right) and -1 or 1
+		rec.slipping = os.clock()
+	end
+	if rod.CurrentInputDirection ~= rec.slipDir then
+		if rec.slipDir == 1 then rod:InputBegan() else rod:InputEnded() end
+	end
+	return true
+end
+
+local baseSpeed = player:GetAttribute("MinigameSpeedMulti")
+local function setSpeed(mult)
+	if mult == 1 then
+		player:SetAttribute("MinigameSpeedMulti", baseSpeed)
+	else
+		player:SetAttribute("MinigameSpeedMulti", (baseSpeed or 1) * mult)
+	end
+end
+
+table.insert(conns, Reel.OnReelCreated:Connect(function(r)
+	if not A.alive then return end
+	local rec = { fish = r.fish and r.fish.Name, speed = cfg.speed, frames = 0, on = 0, mock = r.mock ~= nil }
+	if cfg.natural then
+		rec.speed = math.max(1, cfg.speed * dice:NextNumber(0.85, 1))
+		if not chance(cfg.perfectCatch) then rec.slipAt = dice:NextNumber(45, 80) end
+	end
+	A.current, A.reel = rec, r
+	setSpeed(rec.speed)
+	r.OnRenderStep:Connect(function()
+		if not A.alive or not r.active then return end
+		rec.began = rec.began or os.clock()
+		rec.frames = rec.frames + 1
+		if r.onbar then rec.on = rec.on + 1 end
+		if cfg.reel or A.hunting then
+			local t = os.clock()
+			if not slip(r, rec) then steer(r) end
+			rec.cpu = (rec.cpu or 0) + os.clock() - t
+		end
+	end)
+	-- Covers reels the server aborts, which never reach OnMinigameEnd.
+	r.Destroying:Connect(function()
+		if A.reel ~= r then return end
+		A.reel = nil
+		setSpeed(1)
+	end)
+	r.OnMinigameEnd:Connect(function(won, perfect)
+		rec.won, rec.perfect = won, perfect
+		rec.time = os.clock() - (rec.began or os.clock())
+		rec.onPct = rec.on / math.max(rec.frames, 1) * 100
+		table.insert(A.history, rec)
+		A.reel = nil
+		if not r.mock then
+			setSpeed(1)
+			A.onCatch(rec)
+		end
+		log(string.format("reel %s: %s, perfect=%s, %.2fs, on fish %.1f%%, speed x%.2f",
+			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed))
+	end)
+end))
+
+---------------------------------------------------------------- harpoon pull
+
+-- The Cusk boss spawns fake purple pulls that cost progress. The real purple pull takes endless clicks.
+local function isFake(b) return b.buttonType == "darkpull" and b.clicksRemaining ~= math.huge end
+
+local function nextPull(m)
+	local best, score
+	for _, b in m.activeButtons do
+		if not b.removing and b.clicksRemaining > 0 and not isFake(b) then
+			-- Endless pulls fill the gaps between normal ones.
+			local v = (b.despawnTimer or 5) + (b.buttonType == "darkpull" and 100 or 0)
+			if not score or v < score then best, score = b, v end
+		end
+	end
+	return best
+end
+
+local pullAt, quietMouse = 0, nil
+local function mouseBack()
+	if quietMouse then quietMouse.Disabled = false end
+	quietMouse = nil
+end
+
+local function watchPull(m)
+	local rec = { fish = m.fish and m.fish.Name, harpoon = true, clicks = 0, missed = 0, rate = cfg.pullRate }
+	A.pull, A.pullRec = m, rec
+	m.OnButtonMissed:Connect(function(b) if not isFake(b) then rec.missed += 1 end end)
+	m.OnMinigameEnd:Connect(function(won, perfect)
+		rec.won, rec.perfect = won, perfect
+		rec.time = os.clock() - (rec.began or os.clock())
+		table.insert(A.history, rec)
+		if A.alive then A.onCatch(rec) end
+		log(string.format("harpoon %s: %s, perfect=%s, %.2fs, %d clicks, %d missed",
+			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.clicks, rec.missed))
+	end)
+end
+
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	wake()
+	local m = Harpoon.ActiveMinigame
+	if m ~= A.pull then
+		mouseBack()
+		A.pull = nil
+		if m and m.loaded then watchPull(m) end
+	end
+	if not m or m ~= A.pull or not m.active or m.isPaused then return end
+	local rec, now = A.pullRec, os.clock()
+	if not rec.began then
+		rec.began = now
+		pullAt = now + 0.25
+	end
+	-- A click beside a button counts as a miss, so your own clicks are ignored while this runs.
+	local mouse = m.core and m.core.mouseTouchInput
+	local pulling = cfg.pull or A.hunting ~= nil
+	if pulling and mouse and not quietMouse then
+		mouse.Disabled, quietMouse = true, mouse
+	elseif not pulling then
+		mouseBack()
+	end
+	if not pulling or now < pullAt then return end
+	local b = nextPull(m)
+	if not b then return end
+	pullAt = now + (0.85 + math.random() * 0.3) / cfg.pullRate
+	rec.clicks += 1
+	b:Click("player", "pointer")
+end))
+
+---------------------------------------------------------------- fish zones
+
+-- AbundanceVisualise builds a label (radar1) and a highlight (radar2) on every zone, then sets
+-- Enabled to false. The Fish Radar only flips Enabled, so this does the same.
+local CollectionService = game:GetService("CollectionService")
+local zoneGuis = {} -- [gui] = its original Enabled and MaxDistance
+
+local function showZones()
+	for gui in zoneGuis do
+		if not gui.Parent then zoneGuis[gui] = nil end
+	end
+	for _, gui in CollectionService:GetTagged("radarTag") do
+		if gui.Name:match("^radar[12]") and gui:IsDescendantOf(workspace) then
+			zoneGuis[gui] = zoneGuis[gui] or { enabled = gui.Enabled, range = gui.MaxDistance }
+			if not gui.Enabled then gui.Enabled = true end
+			if gui.MaxDistance ~= cfg.zoneRange then gui.MaxDistance = cfg.zoneRange end
+		end
+	end
+end
+
+local function hideZones()
+	local radarOn = player:GetAttribute("RadarEnabled") == true
+	for gui, was in zoneGuis do
+		pcall(function()
+			gui.Enabled = was.enabled or radarOn
+			gui.MaxDistance = was.range
+		end)
+	end
+	table.clear(zoneGuis)
+end
+
+-- Repeats, because zones stream in and the game switches new ones off.
+local nextZones = 0
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	wake()
+	if not cfg.zones or os.clock() < nextZones then return end
+	nextZones = os.clock() + 0.5
+	showZones()
+end))
+
+---------------------------------------------------------------- fish finder
+
+local FishLib = require(RS.shared.modules.library.fish)
+local Rarities = require(RS.shared.modules.library.rarities).Rarities
+local fishNames = {}
+for name, f in FishLib do
+	if type(name) == "string" and type(f) == "table" and f.Rarity then table.insert(fishNames, name) end
+end
+table.sort(fishNames)
+
+local function plain(s) return (s:lower():gsub("%-", " "):gsub("[^%w%s]", ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")) end
+local plainNames, tightNames = {}, {}
+for _, n in fishNames do
+	plainNames[n] = plain(n)
+	tightNames[n] = plainNames[n]:gsub(" ", "")
+end
+
+-- The game keeps every loaded fish in here and writes its name on the hitbox.
+local function swimming()
+	local by = {}
+	local root = player.Character and player.Character.PrimaryPart
+	local folder = workspace:FindFirstChild("active") and workspace.active:FindFirstChild("roamingFish")
+	if not root or not folder then return by end
+	for _, group in folder:GetChildren() do
+		for _, model in group:GetChildren() do
+			local box = model:FindFirstChild("Hitbox")
+			local name = box and box:GetAttribute("FishName")
+			if name then
+				local d = (box.Position - root.Position).Magnitude
+				local e = by[name]
+				if not e then
+					e = { near = d, list = {} }
+					by[name] = e
+				end
+				e.near = math.min(e.near, d)
+				table.insert(e.list, { model = model, box = box, dist = d })
+			end
+		end
+	end
+	return by
+end
+A.swimming = swimming
+
+-- Best names for what you typed. Exact first, then name starts, word starts, then anywhere in the name.
+-- A fish that swims near you beats one that does not.
+local function matches(query, by)
+	local q = plain(query)
+	if q == "" then return {} end
+	local tight = q:gsub(" ", "")
+	local out = {}
+	for _, n in fishNames do
+		local p = plainNames[n]
+		local at = p:find(q, 1, true)
+		if at then
+			local score = p == q and -100 or at == 1 and 10 or p:sub(at - 1, at - 1) == " " and 20 or 30
+			table.insert(out, { n, score - (by[n] and 25 or 0) + #p / 100 })
+		elseif tightNames[n]:find(tight, 1, true) then
+			-- Same letters with other spacing, like sail fish.
+			table.insert(out, { n, (tightNames[n] == tight and -50 or 40) - (by[n] and 25 or 0) + #p / 100 })
+		end
+	end
+	table.sort(out, function(a, b) return a[2] < b[2] end)
+	for i, m in out do out[i] = m[1] end
+	return out
+end
+A.matches = matches
+
+local markHost, marks = nil, {}
+local tops = {} -- best fish by money and by XP, each with its own mark
+local function isTop(model)
+	for _, t in tops do
+		if t.best and t.best.model == model then return true end
+	end
+	return false
+end
+local MAX_MARKS = 30
+local function clearMark(model)
+	local m = marks[model]
+	marks[model] = nil
+	if m then
+		m.glow:Destroy()
+		m.gui:Destroy()
+	end
+end
+A.marks = marks
+
+local function showMarks(name, by)
+	local want = {}
+	local e = name and by[name]
+	if e then
+		table.sort(e.list, function(a, b) return a.dist < b.dist end)
+		for i = 1, math.min(#e.list, MAX_MARKS) do
+			local f = e.list[i]
+			want[f.model] = true
+			local m = marks[f.model]
+			if not m then
+				if not markHost then
+					markHost = Instance.new("Folder")
+					markHost.Name = "FischFinder"
+					markHost.Parent = gethui()
+				end
+				local glow = Instance.new("Highlight")
+				glow.FillColor, glow.OutlineColor = Color3.fromRGB(255, 107, 74), Color3.new(1, 1, 1)
+				glow.FillTransparency, glow.OutlineTransparency = 0.25, 0
+				glow.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				glow.Adornee = f.model
+				glow.Parent = markHost
+				local gui = Instance.new("BillboardGui")
+				gui.AlwaysOnTop, gui.MaxDistance = true, 1000
+				gui.Size, gui.StudsOffsetWorldSpace = UDim2.fromOffset(200, 36), Vector3.new(0, f.box.Size.Magnitude / 2 + 1.5, 0)
+				gui.Adornee = f.box
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency, label.Size = 1, UDim2.fromScale(1, 1)
+				label.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold)
+				label.TextSize, label.TextColor3, label.TextStrokeTransparency = 16, Color3.new(1, 1, 1), 0.35
+				label.Parent = gui
+				gui.Parent = markHost
+				m = { glow = glow, gui = gui, label = label }
+				marks[f.model] = m
+			end
+			m.label.Text = string.format("%s\n%d studs", name, f.dist)
+			-- The best fish have their own marks.
+			local free = not isTop(f.model)
+			m.glow.Enabled, m.gui.Enabled = free, free
+		end
+	end
+	for model in marks do
+		if not want[model] or not model.Parent then clearMark(model) end
+	end
+end
+
+---------------------------------------------------------------- best fish
+
+local Fishing = require(RS.shared.modules.fishing)
+local Roaming = require(RS.client.legacyControllers.RoamingFishController)
+local Data = require(RS.client.legacyControllers.DataController)
+local HarpoonGuns = require(RS.shared.modules.library.harpoonGuns)
+HarpoonGuns = HarpoonGuns.HarpoonGuns or HarpoonGuns
+
+local function commas(n) return (tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end
+
+-- The controller keeps one record per fish: f = name, m = mutation, p = someone is pulling it.
+local records
+local function roamers()
+	if records then return records end
+	local ok, ups = pcall(debug.getupvalues, Roaming.CreateFish)
+	for _, u in ok and ups or {} do
+		if type(u) == "table" then
+			local _, r = next(u)
+			if type(r) == "table" and rawget(r, "f") and rawget(r, "b") then
+				records = u
+				return u
+			end
+		end
+	end
+	return {}
+end
+
+-- The server rolls the weight on the catch, so this uses the middle of the fish's weight range.
+local function fishValue(name, mutation)
+	local f = FishLib[name]
+	if not f or not f.WeightPool then return 0 end
+	local item = { name = name, sub = { Weight = (f.WeightPool[1] + f.WeightPool[2]) / 20, Mutation = mutation } }
+	local ok, price = pcall(Fishing.SellFish, Fishing, player, item, true)
+	return ok and price or 0
+end
+A.fishValue = fishValue
+
+-- The server works out the real XP, and the share of the base number differs per fish.
+-- A fish you harpooned before shows the average it gave you, any other one shows its base number.
+local function fishXp(name)
+	local f = FishLib[name]
+	return cfg.xpSeen[name] or f and tonumber(f.XP) or 0
+end
+A.fishXp = fishXp
+
+-- kind is money, xp or mints. The Merry Merchant buys Fischmas fish only, so mints gives other fish no value. held is the current pick, skip lists fish to leave out, only limits it to some names,
+-- within(position) limits it to a place.
+local function findBest(by, kind, held, skip, only, within)
+	local recs = roamers()
+	local gun = HarpoonGuns[Data.PlayerDataReplicator:TryIndex({ "HarpoonGuns", "Equipped" })]
+	local limit = gun and gun.Strength or math.huge
+	local top, kept
+	for name, e in by do
+		local f = FishLib[name]
+		-- The game never lets gear catch a fish whose lightest weight is above the gear's limit.
+		if f and f.WeightPool and f.WeightPool[1] / 10 <= limit and not (only and not only[name]) then
+			for _, x in e.list do
+				local uid = x.box:GetAttribute("UID")
+				local r = recs[uid]
+				if not (r and r.p) and not (skip and (skip[uid] or 0) > os.clock()) and not (within and not within(x.box.Position)) then
+					local mutation = r and r.m
+					local c = { model = x.model, box = x.box, name = name, mutation = mutation, dist = x.dist, uid = uid, value = kind == "xp" and fishXp(name) or kind == "mints" and f.From ~= "Fischmas 3" and 0 or fishValue(name, mutation) }
+					if not top or c.value > top.value or c.value == top.value and c.dist < top.dist then top = c end
+					if held and held.model == x.model then kept = c end
+				end
+			end
+		end
+	end
+	-- Stays on the same fish while an equal one is only a little closer, so the arrow does not jump around.
+	if kept and kept.value >= top.value and kept.dist < top.dist * 1.3 + 15 then return kept end
+	return top
+end
+A.findBest = findBest
+
+-- Highlights skip see-through parts, and some mutations make fish see-through.
+-- Marked fish turn solid on your screen and get their own look back afterwards.
+local solids = {}
+local function syncSolids()
+	for model, parts in solids do
+		if not marks[model] and not isTop(model) then
+			for part, t in parts do part.Transparency = t end
+			solids[model] = nil
+		end
+	end
+	local function solid(model)
+		if solids[model] then return end
+		local parts = {}
+		for _, d in model:GetDescendants() do
+			if d:IsA("BasePart") and d.Transparency > 0 and d.Transparency < 0.98 then
+				parts[d] = d.Transparency
+				d.Transparency = 0
+			end
+		end
+		solids[model] = parts
+	end
+	for model in marks do solid(model) end
+	for _, t in tops do
+		if t.best then solid(t.best.model) end
+	end
+end
+A.solids = solids
+
+tops.money = { key = "best", color = Color3.fromRGB(80, 255, 130), unit = "C$" }
+tops.xp = { key = "bestXp", color = Color3.fromRGB(90, 190, 255), unit = "XP" }
+A.tops = tops
+
+local function hideBest(t)
+	if t.gui then t.gui.Enabled, t.glow.Enabled = false, false end
+end
+
+local function buildBest(t)
+	t.gui = Instance.new("ScreenGui")
+	t.gui.Name, t.gui.IgnoreGuiInset, t.gui.ResetOnSpawn, t.gui.Enabled = "FischBest", true, false, false
+	local glow = Instance.new("Highlight")
+	glow.FillColor, glow.OutlineColor = t.color, Color3.new(1, 1, 1)
+	glow.FillTransparency, glow.OutlineTransparency = 0.25, 0
+	glow.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	glow.Enabled = false
+	glow.Parent = t.gui
+	t.glow = glow
+	-- Points down at rotation 0. The tip sits in the middle of the frame's lower edge.
+	local arrow = Instance.new("Frame")
+	arrow.BackgroundTransparency, arrow.AnchorPoint, arrow.Size = 1, Vector2.new(0.5, 0.5), UDim2.fromOffset(40, 40)
+	for _, b in { { 20, 15, 7, 28, 0 }, { 12, 28, 7, 24, -45 }, { 28, 28, 7, 24, 45 } } do
+		local bar = Instance.new("Frame")
+		bar.AnchorPoint, bar.BorderSizePixel, bar.BackgroundColor3 = Vector2.new(0.5, 0.5), 0, t.color
+		bar.Position, bar.Size, bar.Rotation = UDim2.fromOffset(b[1], b[2]), UDim2.fromOffset(b[3], b[4]), b[5]
+		local round = Instance.new("UICorner")
+		round.CornerRadius = UDim.new(1, 0)
+		round.Parent = bar
+		bar.Parent = arrow
+	end
+	arrow.Parent = t.gui
+	t.arrow = arrow
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency, label.AnchorPoint, label.Size = 1, Vector2.new(0.5, 0.5), UDim2.fromOffset(260, 38)
+	label.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold)
+	label.TextSize, label.TextColor3, label.TextStrokeTransparency = 16, t.color, 0.35
+	label.Parent = t.gui
+	t.label = label
+	t.gui.Parent = gethui()
+end
+
+local function showBest(by)
+	for kind, t in tops do
+		t.best = cfg[t.key] and not (A.pull and A.pull.active) and findBest(by, kind, t.best) or nil
+	end
+	local same = tops.money.best and tops.xp.best and tops.money.best.model == tops.xp.best.model
+	for _, t in tops do
+		local best = t.best
+		-- One fish that wins both shows one arrow with both numbers.
+		if not best or same and t == tops.money then
+			hideBest(t)
+			continue
+		end
+		if not t.gui then buildBest(t) end
+		t.glow.Adornee = best.model
+		t.label.Text = string.format("%s%s\n~%s %s, %s%d studs", best.mutation and best.mutation .. " " or "", best.name, commas(best.value), t.unit,
+			same and "~" .. commas(tops.money.best.value) .. " C$, " or "", best.dist)
+		t.glow.Enabled, t.gui.Enabled = true, true
+	end
+end
+
+-- Sits above the fish while you see it. Off screen, it moves to the edge and points the way to turn.
+local function aimArrow(t)
+	local best = t.best
+	if not best or not t.gui or not t.gui.Enabled then return end
+	local cam, box = workspace.CurrentCamera, best.box
+	if not box.Parent then return hideBest(t) end
+	local view = cam.ViewportSize
+	local at = cam:WorldToViewportPoint(box.Position)
+	local low, high = Vector2.new(90, 130), view - Vector2.new(90, 170)
+	if at.Z > 0 and at.X > low.X and at.X < high.X and at.Y > 0 and at.Y < high.Y then
+		local head = cam:WorldToViewportPoint(box.Position + Vector3.new(0, box.Size.Y / 2 + 1, 0))
+		local y = math.max(head.Y - 26 + math.sin(os.clock() * 5) * 4, low.Y)
+		t.arrow.Rotation = 0
+		t.arrow.Position = UDim2.fromOffset(at.X, y)
+		t.label.Position = UDim2.fromOffset(at.X, y - 42)
+		return
+	end
+	local rel = cam.CFrame:PointToObjectSpace(box.Position)
+	local dir = Vector2.new(rel.X, -rel.Y)
+	dir = dir.Magnitude > 0.01 and dir.Unit or Vector2.new(0, 1)
+	local mid, half = (low + high) / 2, (high - low) / 2
+	local spot = mid + dir * math.min(half.X / math.max(math.abs(dir.X), 0.001), half.Y / math.max(math.abs(dir.Y), 0.001))
+	t.arrow.Rotation = math.deg(math.atan2(dir.Y, dir.X)) - 90
+	t.arrow.Position = UDim2.fromOffset(spot.X, spot.Y)
+	local text = spot - dir * (45 + 85 * math.abs(dir.X))
+	t.label.Position = UDim2.fromOffset(text.X, text.Y)
+end
+-- Points at the place picked in the Bestiary tab.
+local guide = { color = Color3.fromRGB(255, 214, 90) }
+A.guide = guide
+function A.pointAt(where, name)
+	if not where or not where.pos then
+		guide.best = nil
+		return hideBest(guide)
+	end
+	if not guide.gui then buildBest(guide) end
+	local root = player.Character and player.Character.PrimaryPart
+	guide.best = { box = { Position = where.pos, Size = Vector3.zero, Parent = workspace } }
+	guide.label.Text = string.format("%s\n%d studs", name, root and (root.Position - where.pos).Magnitude or 0)
+	guide.gui.Enabled = true
+end
+table.insert(conns, RunService.RenderStepped:Connect(function()
+	wake()
+	aimArrow(guide)
+	for _, t in tops do aimArrow(t) end
+end))
+
+---------------------------------------------------------------- map travel
+
+-- Zone name, label on the map, label above, label shift. Areas the game tags Anti_Zone_Exploit are left out on purpose.
+local PLACES = {
+	{ "Moosewood", "Moosewood" }, { "Roslit", "Roslit" }, { "Terrapin", "Terrapin" }, { "Mushgrove", "Mushgrove" },
+	{ "Sunstone", "Sunstone", true, -6 }, { "Everturn Forest", "Everturn" }, { "Snowcap", "Snowcap" }, { "Statue Of Sovereignty", "Statue", false, 5 },
+	{ "Forsaken Shores", "Forsaken" }, { "Ancient Isle", "Ancient Isle" }, { "Castaway Cliffs", "Castaway", true }, { "Lost Jungle", "Lost Jungle" },
+	{ "The Arch", "The Arch", false, 11 }, { "Cursed Isle", "Cursed Isle" }, { "The Laboratory", "Laboratory" }, { "Grand Reef", "Grand Reef", true },
+	{ "Harvesters Spike" }, { "Birch Cay" }, { "Haddock Rock" }, { "Earmark Island" },
+}
+-- Boat spawn folders, which sit in the water beside each dock.
+local DOCKS = {
+	Moosewood = { "Moosewood" }, Roslit = { "Roslit", "Roslit2" }, Terrapin = { "Terrapin Island" }, Mushgrove = { "Mushgrove Swamp", "Mushgrove Swamp2" },
+	Sunstone = { "Sunstone" }, ["Everturn Forest"] = { "Everturn Forest" }, Snowcap = { "Snowcap", "Snowcap2" }, ["Statue Of Sovereignty"] = { "Statue" },
+	["Forsaken Shores"] = { "Forsaken Shores", "Forsaken Shores2", "Forsaken Shores3" },
+	["Ancient Isle"] = { "Ancient Isle", "Ancient Isle2", "Ancient Isle3", "Ancient Isle4", "Ancient Isle5" },
+	["Castaway Cliffs"] = { "Castaway Cliffs" }, ["Lost Jungle"] = { "Lost Jungle" }, ["The Laboratory"] = { "Laboratory" },
+	["Grand Reef"] = { "Grand Reef", "Grand Reef2", "Grand Reef3" },
+}
+local SHORE = 129 -- ground below this is under water
+
+local regions = {}
+do
+	local banned, biggest = {}, {}
+	for _, z in CollectionService:GetTagged("Anti_Zone_Exploit") do banned[z.Name] = true end
+	for _, z in workspace.zones.player:GetChildren() do
+		if z:IsA("BasePart") then
+			local area, best = z.Size.X * z.Size.Z, biggest[z.Name]
+			if not best or area > best.Size.X * best.Size.Z then biggest[z.Name] = z end
+		end
+	end
+	for _, p in PLACES do
+		local z = biggest[p[1]]
+		if z and not banned[p[1]] then
+			table.insert(regions, { name = p[1], label = p[2], above = p[3], shift = p[4], x = z.Position.X, z = z.Position.Z, w = z.Size.X, d = z.Size.Z, top = math.min(z.Position.Y + z.Size.Y / 2, 900) })
+		end
+	end
+end
+A.regions = regions
+
+local groundParams = RaycastParams.new()
+groundParams.FilterType = Enum.RaycastFilterType.Exclude
+groundParams.RespectCanCollide = true
+
+local SIDES = { Vector3.new(1.6, 0, 0), Vector3.new(-1.6, 0, 0), Vector3.new(0, 0, 1.6), Vector3.new(0, 0, -1.6) }
+
+local footing = 4 -- sides that need ground
+
+-- Returns a standing position on fixed, flat, dry ground, or nil.
+local function groundAt(x, z, top)
+	local hit = workspace:Raycast(Vector3.new(x, top, z), Vector3.new(0, SHORE - top, 0), groundParams)
+	if not hit or hit.Normal.Y < 0.92 or hit.Material == Enum.Material.Water then return nil end
+	if hit.Instance ~= workspace.Terrain and not hit.Instance.Anchored then return nil end
+	local p = hit.Position
+	if workspace:Raycast(p + Vector3.new(0, 0.5, 0), Vector3.new(0, 8, 0), groundParams) then return nil end
+	-- Reads the cell at waist height, so a dock just above the sea still counts as dry.
+	local c = Vector3.new(p.X // 4, (p.Y + 2.5) // 4, p.Z // 4) * 4
+	if workspace.Terrain:ReadVoxels(Region3.new(c, c + Vector3.new(4, 4, 4)), 4)[1][1][1] == Enum.Material.Water then return nil end
+	-- Solid footing on every side, so beams, rails and plank gaps are skipped.
+	local firm = 0
+	for _, o in SIDES do
+		local side = workspace:Raycast(p + o + Vector3.new(0, 2.5, 0), Vector3.new(0, -4, 0), groundParams)
+		if side and side.Material ~= Enum.Material.Water then firm += 1 end
+	end
+	if firm < footing then return nil end
+	return p + Vector3.new(0, 3.4, 0)
+end
+
+-- The game's own timeout does not always end this call, so it runs on the side with a hard limit.
+local function streamAround(p, limit)
+	local done, t0 = false, os.clock()
+	task.spawn(function()
+		pcall(player.RequestStreamAroundAsync, player, p, limit)
+		done = true
+	end)
+	while not done and os.clock() - t0 < limit do task.wait(0.05) end
+	return done
+end
+
+local function load(x, z)
+	groundParams.FilterDescendantsInstances = { player.Character, workspace.zones }
+	streamAround(Vector3.new(x, 145, z), 5)
+	task.wait(0.2)
+end
+
+-- Best standing spot in rings around a point. cost(position, distance) picks between them.
+local function nearest(x, z, reach, step, top, cost)
+	local best, score
+	for ring = 0, reach, step do
+		for i = 0, ring == 0 and 0 or 15 do
+			local a = i * math.pi / 8
+			local p = groundAt(x + math.cos(a) * ring, z + math.sin(a) * ring, top)
+			local v = p and cost(p, ring)
+			if v and (not score or v < score) then best, score = p, v end
+		end
+		if score and score < ring then break end
+	end
+	return best
+end
+
+local function searchDock(r)
+	local ox, oz = r.w * 0.35, r.d * 0.35
+	for _, o in { { 0, 0 }, { ox, 0 }, { -ox, 0 }, { 0, oz }, { 0, -oz } } do
+		load(r.x + o[1], r.z + o[2])
+		for _, name in DOCKS[r.name] do
+			local folder = workspace.world.boatspawns:FindFirstChild(name)
+			local best, score
+			for _, b in folder and folder:GetDescendants() or {} do
+				if b:IsA("BasePart") then
+					local at = b.Position
+					-- Close to the boat and close to the water, which is the dock itself.
+					local function cost(p, ring) return ring + math.abs(p.Y - 134) * 3 end
+					local p = nearest(at.X, at.Z, 90, 5, 175, cost)
+					local v = p and cost(p, ((p - at) * Vector3.new(1, 0, 1)).Magnitude)
+					if v and (not score or v < score) then best, score = p, v end
+				end
+			end
+			if best then return best, "dock" end
+		end
+	end
+	return nil
+end
+-- Narrow piers have no spot with ground on all four sides, so the second pass accepts two.
+local function findDock(r)
+	if not DOCKS[r.name] then return nil end
+	local p = searchDock(r)
+	if p then return p, "dock" end
+	footing = 2
+	local ok, q = pcall(searchDock, r)
+	footing = 4
+	return ok and q or nil, "narrow dock"
+end
+A.findDock = findDock
+
+local function findSpot(r, x, z)
+	load(x, z)
+	return nearest(x, z, 30, 3, r.top, function(_, ring) return ring end), "picked spot"
+end
+A.findSpot = findSpot
+
+local function guarded(p)
+	for _, z in CollectionService:GetTagged("Anti_Zone_Exploit") do
+		if z:IsA("BasePart") then
+			local l = z.CFrame:PointToObjectSpace(p)
+			if math.abs(l.X) <= z.Size.X / 2 and math.abs(l.Y) <= z.Size.Y / 2 and math.abs(l.Z) <= z.Size.Z / 2 then return true end
+		end
+	end
+	return false
+end
+
+-- The North Pole is one guarded area. Moves that start and end inside it were tested and not pushed back.
+-- Trips in or out of it, and every other guarded area, stay blocked.
+function A.inPole(p)
+	for _, z in CollectionService:GetTagged("Anti_Zone_Exploit") do
+		if z.Name == "North Pole" and z:IsA("BasePart") then
+			local l = z.CFrame:PointToObjectSpace(p)
+			if math.abs(l.X) <= z.Size.X / 2 and math.abs(l.Y) <= z.Size.Y / 2 and math.abs(l.Z) <= z.Size.Z / 2 then return true end
+		end
+	end
+	return false
+end
+function A.barred(p)
+	if not guarded(p) then return false end
+	local root = player.Character and player.Character.PrimaryPart
+	return not (root and A.inPole(root.Position) and A.inPole(p))
+end
+
+-- Used for islands with no dock.
+local function findLanding(r)
+	local ox, oz = r.w * 0.28, r.d * 0.28
+	for _, o in { { 0, 0 }, { ox, 0 }, { -ox, 0 }, { 0, oz }, { 0, -oz } } do
+		local cx, cz = r.x + o[1], r.z + o[2]
+		load(cx, cz)
+		-- The game's own arrival points come first.
+		local spots = workspace.world.spawns:FindFirstChild("TpSpots")
+		for _, s in spots and spots:GetChildren() or {} do
+			if s:IsA("BasePart") and math.abs(s.Position.X - r.x) < r.w / 2 and math.abs(s.Position.Z - r.z) < r.d / 2 then
+				local p = groundAt(s.Position.X, s.Position.Z, s.Position.Y + 6)
+				if p then return p, "game spot " .. s.Name end
+			end
+		end
+		local best, score
+		for ring = 0, 180, 15 do
+			for step = 0, ring == 0 and 0 or 11 do
+				local a = step * math.pi / 6
+				local x, z = cx + math.cos(a) * ring, cz + math.sin(a) * ring
+				if math.abs(x - r.x) < r.w / 2 and math.abs(z - r.z) < r.d / 2 then
+					local p = groundAt(x, z, 520)
+					-- Low ground near the middle beats roofs and peaks.
+					local v = p and math.abs(p.Y - 138) + ring * 0.15
+					if v and (not score or v < score) then best, score = p, v end
+				end
+			end
+		end
+		if best then return best, "ground" end
+	end
+	return nil
+end
+A.findLanding = findLanding
+
+local function travelBlock(casting, hunting) -- casting = true lets you leave while the power bar is up
+	if A.hunting and not hunting then return A.hunting.area and "Turn off Complete this area first" or "Turn off Auto harpoon first" end
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 or not char.PrimaryPart then return "Wait until you respawn" end
+	if hum.SeatPart then return "Leave your seat first" end
+	local _, state = heldRod()
+	local pulling = char:GetAttribute("HarpoonMinigame") or char:GetAttribute("HarpoonMinigameActive")
+	if A.charging and not casting or pulling or (state and state.Value > (casting and CASTING or READY)) then return "Finish your catch first" end
+	return nil, char, hum
+end
+
+local notify -- set once the menu exists
+function A.travel(r, x, z)
+	if A.travelling then return false, "busy" end
+	A.travelling = true
+	local ok, moved, why = pcall(function()
+		local block = travelBlock()
+		if block then return false, block end
+		local spot, source
+		if x then
+			spot, source = findSpot(r, x, z)
+		else
+			spot, source = findDock(r)
+			if not spot then spot, source = findLanding(r) end
+		end
+		if not A.alive then return false, "unloaded" end
+		if not spot then return false, x and "No dry ground there" or "No safe ground at " .. r.name end
+		if guarded(spot) then return false, "The game guards that area" end
+		local late, char, hum = travelBlock()
+		if late then return false, late end
+		if cfg.cast then A.controls.cast:Set(false) end
+		hum:UnequipTools()
+		task.wait()
+		local root = char.PrimaryPart
+		root.AssemblyLinearVelocity = Vector3.zero
+		char:PivotTo(CFrame.new(spot) * root.CFrame.Rotation)
+		log(string.format("travel to %s, %s", r.name, source))
+		task.wait(2)
+		if (root.Position - spot).Magnitude > 60 then return false, "The game moved you back" end
+		return true, r.name
+	end)
+	A.travelling = false
+	if not ok then
+		log("travel error", moved)
+		moved, why = false, "Travel failed, see the console"
+	end
+	if A.alive then notify(moved and "Arrived at " .. why or why) end
+	return moved, why
+end
+
+-- Draws a region from above, one loaded tile at a time, from the middle outwards.
+local TILE, SEA = 500, { 16, 47, 58 }
+local LIGHT = Vector3.new(-0.5, 0.75, -0.45).Unit
+local drawn = {} -- finished full views by region name
+local matColor = {}
+local function drawMap(v, put, current)
+	local r, w, h = v.region, v.w, v.h
+	local k = v.span / w -- studs per pixel
+	local x0, z0 = v.x - v.span / 2, v.z - k * h / 2
+	local whole = v.whole
+	local all = whole and drawn[r.name]
+	if all then
+		put(0, 0, w, h, all)
+	else
+		all = buffer.create(w * h * 4)
+		for i = 0, w * h - 1 do
+			buffer.writeu8(all, i * 4, SEA[1]) buffer.writeu8(all, i * 4 + 1, SEA[2]) buffer.writeu8(all, i * 4 + 2, SEA[3]) buffer.writeu8(all, i * 4 + 3, 255)
+		end
+		put(0, 0, w, h, all)
+		-- Only tiles that touch the region, the rest stays sea.
+		local tiles = {}
+		local px = math.ceil(TILE / k)
+		for ty = 0, h - 1, px do
+			for tx = 0, w - 1, px do
+				local tw, th = math.min(px, w - tx), math.min(px, h - ty)
+				local cx, cz = x0 + (tx + tw / 2) * k, z0 + (ty + th / 2) * k
+				if math.abs(cx - r.x) < (r.w + tw * k) / 2 + 60 and math.abs(cz - r.z) < (r.d + th * k) / 2 + 60 then
+					table.insert(tiles, { tx, ty, tw, th, cx, cz, (cx - v.x) ^ 2 + (cz - v.z) ^ 2 })
+				end
+			end
+		end
+		table.sort(tiles, function(a, b) return a[7] < b[7] end)
+		for _, t in tiles do
+			-- A closer view of a drawn region already has its ground, the sea floor included.
+			local ready = not whole and drawn[r.name] ~= nil
+			for _, o in ready and { { 0, 0 }, { -0.45, -0.45 }, { 0.45, 0.45 }, { -0.45, 0.45 }, { 0.45, -0.45 } } or {} do
+				if not workspace:Raycast(Vector3.new(t[5] + o[1] * t[3] * k, r.top, t[6] + o[2] * t[4] * k), Vector3.new(0, -r.top - 100, 0), groundParams) then ready = false end
+			end
+			if not ready then load(t[5], t[6]) end
+			if not current() or not A.alive then return end
+			local pixels = buffer.create(t[3] * t[4] * 4)
+			local from = os.clock()
+			for y = 0, t[4] - 1 do
+				local left
+				for x = 0, t[3] - 1 do
+					local hit = workspace:Raycast(Vector3.new(x0 + (t[1] + x + 0.5) * k, r.top, z0 + (t[2] + y + 0.5) * k), Vector3.new(0, 90 - r.top, 0), groundParams)
+					local R, G, B
+					local high = hit and hit.Position.Y or 0
+					if high < SHORE - 1 then
+						R, G, B = SEA[1], SEA[2], SEA[3]
+					else
+						local c
+						if hit.Instance == workspace.Terrain then
+							c = matColor[hit.Material]
+							if not c then
+								local ok, m = pcall(function() return workspace.Terrain:GetMaterialColor(hit.Material) end)
+								c = ok and m or Color3.new(0.6, 0.6, 0.6)
+								matColor[hit.Material] = c
+							end
+						else
+							c = hit.Instance.Color
+						end
+						local s = 0.62 + 0.5 * math.max(0, hit.Normal:Dot(LIGHT))
+						-- A drop from the pixel on the left reads as an edge.
+						if left and left - high > 5 then s *= 0.72 end
+						R, G, B = math.min(c.R * s, 1) * 255, math.min(c.G * s, 1) * 255, math.min(c.B * s, 1) * 255
+					end
+					left = high
+					local i = (y * t[3] + x) * 4
+					buffer.writeu8(pixels, i, R) buffer.writeu8(pixels, i + 1, G) buffer.writeu8(pixels, i + 2, B) buffer.writeu8(pixels, i + 3, 255)
+				end
+				buffer.copy(all, ((t[2] + y) * w + t[1]) * 4, pixels, y * t[3] * 4, t[3] * 4)
+				if os.clock() - from > 0.004 then
+					RunService.Heartbeat:Wait()
+					if not current() or not A.alive then return end
+					from = os.clock()
+				end
+			end
+			put(t[1], t[2], t[3], t[4], pixels)
+		end
+		if whole then drawn[r.name] = all end
+	end
+	local dock = r.dock or findDock(r)
+	r.dock = dock
+	if dock and current() then A.controls.map:Dock(dock.X, dock.Z) end
+	A.drawnAt = os.clock()
+end
+
+A.drawMap = drawMap
+
+---------------------------------------------------------------- inventory worth
+
+local Inventory = Data.InventoryReplicator
+
+-- SellFish with true only returns the price. The backpack tooltip makes the same call. Stacks hold one weight.
+local function inventoryWorth(sellable)
+	local total, count = 0, 0
+	for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+		if item.sub and FishLib[item.name] and not (sellable and item.sub.Favourited) then
+			local ok, price = pcall(Fishing.SellFish, Fishing, player, item, true)
+			if ok and price then
+				local n = item.sub.Stack or 1
+				total += math.ceil(price) * n
+				count += n
+			end
+		end
+	end
+	return total, count
+end
+A.inventoryWorth = inventoryWorth
+
+-- Event fish only. The wiki's Peppermint values are the C$ price divided by 500.
+-- Relics are left out, because the quests need them.
+function A.mintWorth()
+	local total = 0
+	for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+		local f = item.sub and FishLib[item.name]
+		if f and f.From == "Fischmas 3" and not item.name:find("Relic") then
+			local ok, price = pcall(Fishing.SellFish, Fishing, player, item, true)
+			if ok and price then total += price * (item.sub.Stack or 1) end
+		end
+	end
+	return math.floor(total / 500)
+end
+
+---------------------------------------------------------------- sell all
+
+-- Merchants load only near you, so these are their places. Each entry is checked against the live merchant on arrival.
+local MERCHANTS = {
+	["Sea 1"] = {
+		Vector3.new(466, 151, 224), Vector3.new(-1459, 133, 672), Vector3.new(-930, 131, -1105), Vector3.new(2718, 157, 2374),
+		Vector3.new(-2509, 133, 1583), Vector3.new(6081, 195, 309), Vector3.new(-983, -245, -2693), Vector3.new(-1658, -214, -2819),
+	},
+	["Sea 2"] = { Vector3.new(162, 116, 707) },
+}
+
+local silent = {} -- merchants that did not answer, asked last from then on
+
+local function merchantNear(p)
+	local folder = workspace.world.npcs:FindFirstChild("Merchants")
+	for _, m in folder and folder:GetChildren() or {} do
+		if m:GetAttribute("NpcType") == "Merchant" and (m:GetPivot().Position - p).Magnitude < 40 then return m end
+	end
+	return nil
+end
+
+-- A spot on the floor within talking range, with nothing between you and the merchant.
+local function standBy(m)
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { player.Character }
+	params.RespectCanCollide = true
+	local at = m:GetPivot()
+	for a = 0, 345, 15 do
+		local dir = ((at.Rotation * CFrame.Angles(0, math.rad(a), 0)).LookVector * Vector3.new(1, 0, 1)).Unit
+		local floor = workspace:Raycast(at.Position + dir * 4.5, Vector3.new(0, -7, 0), params)
+		if floor and floor.Normal.Y > 0.8 and not workspace:Raycast(at.Position + dir * 1.5, dir * 4, params) then
+			local p = floor.Position + Vector3.new(0, 3.2, 0)
+			return CFrame.lookAt(p, Vector3.new(at.X, p.Y, at.Z))
+		end
+	end
+	return nil
+end
+
+-- Remembers where you stand. On a boat it keeps your place on the plank under you, since the boat drifts while you are away.
+-- The boat's own centre is no use here, it jumps as parts load.
+local function rememberPlace(root)
+	local home = root.CFrame
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { player.Character }
+	params.RespectCanCollide, params.IgnoreWater = true, true
+	local under = workspace:Raycast(root.Position, Vector3.new(0, -8, 0), params)
+	local boats = workspace.active:FindFirstChild("boats")
+	local plank = under and boats and under.Instance:IsDescendantOf(boats) and under.Instance
+	if not plank then return function() return home end end
+	local rel = plank.CFrame:ToObjectSpace(home)
+	return function()
+		if plank:IsDescendantOf(workspace) then home = plank.CFrame * rel end
+		return home
+	end
+end
+
+local function floorUnder(root)
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { player.Character }
+	params.RespectCanCollide, params.IgnoreWater = true, true
+	return workspace:Raycast(root.Position, Vector3.new(0, -8, 0), params) ~= nil
+end
+
+-- Brings you home and holds you in place until the floor is back. A fall into deep water kills you and costs money,
+-- so with no floor you go to the safe spot instead.
+local function settle(char, root, goHome, hadFloor, safe)
+	if not hadFloor then
+		char:PivotTo(goHome())
+		return true
+	end
+	local t0, firm = os.clock(), 0
+	root.Anchored = true
+	while os.clock() - t0 < 15 do
+		char:PivotTo(goHome())
+		task.wait(0.1)
+		firm = floorUnder(root) and firm + 1 or 0
+		if firm >= 4 then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.Anchored = false
+			-- Watches the landing for a second and catches a fall.
+			local t1, fell = os.clock(), false
+			while os.clock() - t1 < 1 and not fell do
+				task.wait()
+				fell = root.Position.Y < goHome().Y - 3
+			end
+			if not fell then return true end
+			root.Anchored, firm = true, -10
+		end
+	end
+	char:PivotTo(safe)
+	task.wait(0.3)
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.Anchored = false
+	return false
+end
+
+local function allowAll()
+	local Settings = require(RS.client.legacyControllers.SettingsController)
+	local function saved() return Data.PlayerDataReplicator:TryIndex({ "Settings", "autosell" }) end
+	local all, off = {}, 0
+	for k, v in saved() or {} do
+		all[k] = true
+		if v ~= true then off += 1 end
+	end
+	if off == 0 then return true end
+	Settings:EditSetting("autosell", all)
+	local t0 = os.clock()
+	while os.clock() - t0 < 3 do
+		task.wait(0.1)
+		off = 0
+		for _, v in saved() or {} do
+			if v ~= true then off += 1 end
+		end
+		if off == 0 then
+			log("turned on every Auto-sell Preference")
+			return true
+		end
+	end
+	return false
+end
+
+-- Talks to the merchant and returns the offer and the sell option, straight from the talk menu.
+local function askMerchant(m)
+	local talk
+	local c = RS.events.dialogstart.OnClientEvent:Connect(function(npc, _, d)
+		if type(npc) == "table" and npc.npc == m then talk = { npc, d } end
+	end)
+	for _ = 1, 3 do
+		local prompt = m:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if prompt then fireproximityprompt(prompt) end
+		local t0 = os.clock()
+		while not talk and os.clock() - t0 < 1.2 do task.wait(0.05) end
+		if talk then break end
+	end
+	c:Disconnect()
+	for _, line in talk and talk[2].dialog or {} do
+		for _, choice in line.choices or {} do
+			if choice.run == RS.events.SellAll then
+				local offer = choice.text:gsub("<[^>]->", ""):match("([%d,]+) C%$")
+				return offer and tonumber((offer:gsub(",", ""))), function() return choice.run:InvokeServer(talk[1]) end
+			end
+		end
+	end
+	return nil
+end
+
+-- look = true makes the whole trip and reads the offer, but sells nothing.
+function A.sellAll(look)
+	if A.travelling or A.selling then return false, "busy" end
+	A.selling = true
+	local ok, sold, why = pcall(function()
+		local expect = inventoryWorth(true)
+		if expect <= 0 then return false, "Nothing to sell, favourites stay" end
+		-- Lets a catch finish first. Auto cast waits while A.selling is on.
+		local t0 = os.clock()
+		local block, char, hum = travelBlock()
+		while block == "Finish your catch first" and os.clock() - t0 < 40 and A.alive do
+			task.wait(0.2)
+			block, char, hum = travelBlock()
+		end
+		if block then return false, block end
+		-- The trip back would land in an area the game guards against teleports.
+		if guarded(char.PrimaryPart.Position) then return false, "Leave this area first, the game guards it" end
+		if not allowAll() then return false, "The game did not save the sell setting, nothing sold" end
+
+		local root = char.PrimaryPart
+		local world = require(RS.client.legacyControllers.WorldController):GetCurrentWorldIndex()
+		local list = table.clone(MERCHANTS[world] or {})
+		table.sort(list, function(a, b)
+			if silent[a] ~= silent[b] then return not silent[a] end
+			return (a - root.Position).Magnitude < (b - root.Position).Magnitude
+		end)
+		if #list == 0 then return false, "No merchant known in this sea" end
+
+		A.travelling = true
+		local tool = char:FindFirstChildOfClass("Tool")
+		local goHome, hadFloor = rememberPlace(root), floorUnder(root)
+		local safe
+		local left, result, message = false, false, "No merchant answered, nothing sold"
+		local fine, err = pcall(function()
+			for i = 1, math.min(3, #list) do
+				if guarded(list[i]) then continue end
+				if not A.alive then return end
+				local m = merchantNear(list[i])
+				if not m then
+					streamAround(list[i], 3)
+					m = merchantNear(list[i])
+				end
+				if not left then hum:UnequipTools() end
+				left = true
+				root.AssemblyLinearVelocity = Vector3.zero
+				if not m then
+					-- Still not loaded. Holds you in place there until the ground and the merchant arrive.
+					root.Anchored = true
+					char:PivotTo(CFrame.new(list[i] + Vector3.new(0, 4, 0)))
+					local t1 = os.clock()
+					while not m and os.clock() - t1 < 8 do
+						task.wait(0.1)
+						m = merchantNear(list[i])
+					end
+					task.wait(0.5)
+				end
+				local spot = m and standBy(m)
+				if spot then
+					safe = spot
+					char:PivotTo(spot)
+				end
+				root.Anchored = false
+				if not spot then continue end
+				task.wait(0.6)
+				local offer, sell = askMerchant(m)
+				log(string.format("%s offers %s, expected %d", m.Name, tostring(offer), expect))
+				silent[list[i]] = not sell or nil
+				if not sell then continue end
+				if look then
+					result, message = true, offer
+					return
+				end
+				if offer == 0 then
+					message = "The merchant found nothing to sell"
+					return
+				end
+				local done, answer = false, nil
+				task.spawn(function()
+					local fineSell, r = pcall(sell)
+					done, answer = true, fineSell and r
+				end)
+				local t2 = os.clock()
+				while not done and os.clock() - t2 < 6 do task.wait(0.05) end
+				-- The inventory itself tells what left, so a slow answer still counts.
+				local rest = inventoryWorth(true)
+				while rest >= expect and os.clock() - t2 < 8 and answer ~= false do
+					task.wait(0.1)
+					rest = inventoryWorth(true)
+				end
+				if rest < expect then
+					result, message = true, "Sold for " .. commas(offer or expect - rest) .. " C$"
+				else
+					message = "The merchant sold nothing"
+				end
+				return
+			end
+		end)
+		if not fine then
+			log("sell error", err)
+			message = "Selling failed, see the console"
+		end
+		if left and char.Parent and hum.Health > 0 then
+			root.AssemblyLinearVelocity = Vector3.zero
+			if not settle(char, root, goHome, hadFloor, safe or goHome()) then
+				message ..= ". Your spot did not load, so you are at the merchant"
+			end
+			if tool and tool.Parent == player.Backpack then hum:EquipTool(tool) end
+		end
+		root.Anchored = false
+		return result, message
+	end)
+	A.selling, A.travelling = false, false
+	if not ok then
+		log("sell error", sold)
+		sold, why = false, "Selling failed, see the console"
+	end
+	if A.alive and not look then
+		log(why)
+		notify(why)
+	end
+	return sold, why
+end
+
+---------------------------------------------------------------- swimming
+
+local endSwim -- puts everything back on unload
+do
+	local ATTRIBUTE, NORMAL = "TrenchRunningEnhancer", 16
+	local char, applied, base
+	local function fastSwim(on)
+		if player.Character ~= char then char, applied, base = player.Character, nil, nil end
+		if not char then return end
+		local now = char:GetAttribute(ATTRIBUTE)
+		if now ~= applied then base = now end -- the game set it itself, so keep that part
+		local want = on and math.round(NORMAL * (cfg.swimSpeed - 1)) + (base or 0) or base
+		if now ~= want then char:SetAttribute(ATTRIBUTE, want) end
+		applied = want
+	end
+
+	-- Plain gliders fly at your walk speed plus the GliderSpeed attribute. Camera gliders build momentum up to a limit.
+	-- The game switches boosts off in glider races, and so does this.
+	local Glider = require(RS.client.legacyControllers.Items.GliderController)
+	local tuned, top = nil, nil -- tuned = { data, its own MaxMomentum, its own VerticalMomentumFactor }
+	local function fastGlide(on)
+		local g, c = Glider.ActiveGlider, player.Character
+		local fast = on and g and not player:GetAttribute("FairGlider")
+		if tuned and (not fast or tuned[1] ~= g) then
+			tuned[1].MaxMomentum, tuned[1].VerticalMomentumFactor = tuned[2], tuned[3]
+			tuned = nil
+		end
+		if not g or not c or not c.PrimaryPart then
+			if top then log(string.format("glide top speed %d studs a second", top)) end
+			top = nil
+			return
+		end
+		if g.UseCameraPhysics then
+			if fast then
+				tuned = tuned or { g, g.MaxMomentum, g.VerticalMomentumFactor }
+				g.MaxMomentum, g.VerticalMomentumFactor = tuned[2] * cfg.glideSpeed, tuned[3] * cfg.glideSpeed
+			end
+		else
+			local want = g.SpeedBoost + (fast and (NORMAL + g.SpeedBoost) * (cfg.glideSpeed - 1) or 0)
+			if c:GetAttribute("GliderSpeed") ~= want then c:SetAttribute("GliderSpeed", want) end
+		end
+		top = math.max(top or 0, (c.PrimaryPart.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude)
+	end
+
+	local State = Enum.HumanoidStateType
+	local BLOCK = { State.Swimming, State.Freefall, State.FallingDown, State.Jumping }
+	local LOW, FULL = 45, 97
+	local Resources = require(RS.client.legacyControllers.EnvironmentResourceController).ResourceData
+	local Controls = require(player.PlayerScripts:WaitForChild("PlayerModule")):GetControls()
+
+	-- Air left in percent, and what the server takes per second.
+	function A.air()
+		local o = Resources.Oxygen
+		if not o or not o.LastUpdate then return 100, 0 end
+		local passed = math.clamp(workspace:GetServerTimeNow() - o.LastUpdate, 0, 1)
+		return math.clamp((o.ServerValue - passed * o.DrainRate) / o.Max * 100, 0, 100), o.DrainRate
+	end
+
+	-- Where your keys point, seen from the camera, the way the game steers a swimmer.
+	function A.steer()
+		local dir = workspace.CurrentCamera.CFrame:VectorToWorldSpace(Controls:GetMoveVector())
+		return dir.Magnitude > 1 and dir.Unit or dir
+	end
+
+	local function inWater(root)
+		local sensor = root:FindFirstChildWhichIsA("BuoyancySensor")
+		return not sensor or sensor.FullySubmerged or sensor.TouchingSurface or sensor:GetAttribute("InFakeWater") == true
+	end
+
+	local breath, nextBreath = nil, 0
+	local function stopBreath()
+		if not breath then return end
+		for _, s in BLOCK do breath.hum:SetStateEnabled(s, breath.was[s]) end
+		if inWater(breath.root) then breath.hum:ChangeState(State.Swimming) end
+		breath, A.breathing = nil, false
+		nextBreath = os.clock() + 0.3
+	end
+
+	table.insert(conns, RunService.PreSimulation:Connect(function()
+		local c = player.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		local root = c and c.PrimaryPart
+		if breath and (breath.hum ~= hum or not root) then breath, A.breathing = nil, false end
+		if not hum or not root then return end
+		local left, drain = A.air()
+		if not breath then
+			if cfg.air and left < LOW and drain > 0 and os.clock() >= nextBreath and hum.Health > 0
+				and hum:GetState() == State.Swimming and not root.Anchored then
+				breath = { hum = hum, root = root, was = {}, at = os.clock(), speed = hum.WalkSpeed * 0.82 }
+				for _, s in BLOCK do
+					breath.was[s] = hum:GetStateEnabled(s)
+					hum:SetStateEnabled(s, false)
+				end
+				A.breathing = true
+				A.breaths += 1
+			else
+				return
+			end
+		end
+		if not cfg.air or left >= FULL or hum.Health <= 0 or root.Anchored or os.clock() - breath.at > 3 or not inWater(root) then
+			return stopBreath()
+		end
+		if hum:GetState() ~= State.Running then hum:ChangeState(State.Running) end
+		root.AssemblyLinearVelocity = A.hold and A.holdPull(root) or A.steer() * breath.speed
+	end))
+	A.breaths = 0
+
+	-- The server freezes you when your client reports that you touch the water's part. With touch off on those parts
+	-- nothing gets reported. Fishing does not use touch, so it works as before.
+	local frozen = {}
+	local function thaw(part)
+		if cfg.noFreeze and part:IsA("BasePart") and frozen[part] == nil then
+			frozen[part] = part.CanTouch
+			part.CanTouch = false
+		end
+	end
+	function A.thaw(on)
+		if on then
+			for _, part in CollectionService:GetTagged("FreezingWater") do thaw(part) end
+		else
+			for part, was in frozen do part.CanTouch = was end
+			table.clear(frozen)
+		end
+	end
+	table.insert(conns, CollectionService:GetInstanceAddedSignal("FreezingWater"):Connect(thaw))
+	table.insert(conns, CollectionService:GetInstanceRemovedSignal("FreezingWater"):Connect(function(part) frozen[part] = nil end))
+	A.thaw(cfg.noFreeze)
+
+	local nextSwim = 0
+	table.insert(conns, RunService.Heartbeat:Connect(function()
+		wake()
+		if os.clock() < nextSwim then return end
+		nextSwim = os.clock() + 0.2
+		fastSwim(cfg.swim)
+		fastGlide(cfg.glide)
+	end))
+
+	endSwim = function()
+		stopBreath()
+		fastSwim(false)
+		fastGlide(false)
+	end
+end
+
+---------------------------------------------------------------- infinite jump and click teleport
+
+local clickTo
+do
+	local UIS = game:GetService("UserInputService")
+	local State = Enum.HumanoidStateType
+	-- Replaceable, so a test can press keys.
+	function A.jumpDown() return UIS:IsKeyDown(Enum.KeyCode.Space) and not UIS:GetFocusedTextBox() end
+	function A.ctrlDown()
+		if UIS:GetFocusedTextBox() then return false end
+		return UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl)
+	end
+
+	local held = false
+	table.insert(conns, RunService.Heartbeat:Connect(function()
+		wake()
+		local down = A.jumpDown()
+		local pressed = down and not held
+		held = down
+		if not pressed or not cfg.jump then return end
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		-- The first jump is the game's own. A jump power of 0 means the game locks you, during a catch for example.
+		if not hum or hum.Health <= 0 or hum.JumpPower <= 0 then return end
+		local state = hum:GetState()
+		if state == State.Freefall or state == State.Jumping then hum:ChangeState(State.Jumping) end
+	end))
+
+	local REACH = 5000
+	local function spotUnder(x, y)
+		local ray = workspace.CurrentCamera:ViewportPointToRay(x, y)
+		local params = RaycastParams.new()
+		params.RespectCanCollide = true
+		local skip = { player.Character, workspace:FindFirstChild("zones") }
+		for _ = 1, 12 do
+			params.FilterDescendantsInstances = skip
+			local hit = workspace:Raycast(ray.Origin, ray.Direction * REACH, params)
+			if not hit then return nil end
+			local part = hit.Instance
+			if part == workspace.Terrain or part.Transparency < 0.95 then
+				local n = hit.Normal
+				-- On top of floors, clear of walls and ceilings.
+				return hit.Position + (n.Y > 0.5 and Vector3.new(0, 3.2, 0) or n * 3)
+			end
+			table.insert(skip, part) -- invisible walls
+		end
+		return nil
+	end
+
+	local function overButton(x, y)
+		local inset = game:GetService("GuiService"):GetGuiInset().Y
+		for _, o in player.PlayerGui:GetGuiObjectsAtPosition(x, y - inset) do
+			if o:IsA("GuiButton") and o.Visible then return true end
+		end
+		return false
+	end
+
+	local nextClick = 0
+	function clickTo(x, y)
+		if not cfg.clickTp or not A.ctrlDown() or os.clock() < nextClick or overButton(x, y) then return end
+		nextClick = os.clock() + 0.25
+		if A.travelling or A.selling then return end
+		local block, char, hum = travelBlock(true)
+		if block then return notify(block) end
+		local spot = spotUnder(x, y)
+		if not spot then return notify("Nothing to stand on there") end
+		if A.barred(spot) then return notify("The game guards that area") end
+		if A.deadly(spot) then return notify("That spot kills you") end
+		local root = char.PrimaryPart
+		-- Putting the tool away drops the cast that this same click started.
+		local tool = char:FindFirstChildOfClass("Tool")
+		if tool then hum:UnequipTools() end
+		root.AssemblyLinearVelocity = Vector3.zero
+		char:PivotTo(CFrame.new(spot) * root.CFrame.Rotation)
+		A.lastClick = spot
+		if tool then
+			task.delay(0.3, function()
+				if A.alive and tool.Parent == player.Backpack and not char:FindFirstChildOfClass("Tool") then hum:EquipTool(tool) end
+			end)
+		end
+	end
+
+	-- A Mac reports Ctrl + click as a right click, so a short right click without a drag counts too.
+	local tapAt, tapX, tapY
+	table.insert(conns, UIS.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			tapAt = os.clock()
+			tapX, tapY = A.ui.mouseAt()
+		end
+	end))
+	table.insert(conns, UIS.InputEnded:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton2 or not tapAt then return end
+		local x, y = A.ui.mouseAt()
+		local quick = os.clock() - tapAt < 0.3 and math.abs(x - tapX) + math.abs(y - tapY) < 8
+		tapAt = nil
+		if quick and not A.ui:Covers(x, y) and not A.ui:_hit(x, y) then clickTo(x, y) end
+	end))
+end
+
+---------------------------------------------------------------- auto harpoon
+
+do
+	-- Things near a point that hurt you: kill zones, sea mines, lava, and fish with contact damage.
+	local function dangers(p, reach)
+		local list = {}
+		for _, part in CollectionService:GetTagged("KillPart") do
+			if part:IsA("BasePart") then table.insert(list, { part = part, gap = 12 }) end
+		end
+		for _, part in workspace:GetPartBoundsInRadius(p, reach) do
+			if part.Parent and part.Parent.Name == "SeaMine" and part.Name == "Hitbox" then
+				table.insert(list, { part = part, gap = 28 })
+			elseif part.Name:lower():find("lava") then
+				table.insert(list, { part = part, gap = 10 })
+			end
+		end
+		for name, e in swimming() do
+			if FishLib[name] and FishLib[name].ContactDamage then
+				for _, x in e.list do table.insert(list, { part = x.box, gap = 14 }) end
+			end
+		end
+		return list
+	end
+	local function hurts(p, list)
+		for _, d in list do
+			local l, half = d.part.CFrame:PointToObjectSpace(p), d.part.Size / 2
+			local out = Vector3.new(math.max(math.abs(l.X) - half.X, 0), math.max(math.abs(l.Y) - half.Y, 0), math.max(math.abs(l.Z) - half.Z, 0))
+			if out.Magnitude < d.gap then return true end
+		end
+		return false
+	end
+	function A.deadly(p) return hurts(p, dangers(p, 45)) end
+
+	local function blocked(from, to)
+		local params = RaycastParams.new()
+		params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active.roamingFish }
+		params.RespectCanCollide, params.IgnoreWater = true, true
+		return workspace:Raycast(from, to - from, params) ~= nil
+	end
+	local function sees(p, fish) return not blocked(p, fish) and not blocked(fish, p) end
+
+	-- trail holds your start and every spot reached from it. A new spot counts only when open space leads to it from one
+	-- of those, so you never pass a wall. The cast is 3 studs wide, so seams between parts do not count as open.
+	local function linked(trail, p)
+		local params = RaycastParams.new()
+		params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active.roamingFish }
+		params.RespectCanCollide, params.IgnoreWater = true, true
+		local function open(a, b)
+			local d = b - a
+			return d.Magnitude < 250 and not workspace:Spherecast(a, 1.5, d, params) and not workspace:Spherecast(b, 1.5, -d, params)
+		end
+		for i = #trail, 1, -1 do
+			if open(trail[i], p) then return true end
+		end
+		-- No straight way, so it tries one corner: over the top of what is between, from your start and the latest spots.
+		for i = #trail, 1, -1 do
+			if i == 1 or i > #trail - 4 then
+				local t = trail[i]
+				local top = math.max(t.Y, p.Y)
+				for _, y in { top, top + 25 } do
+					local over, above = Vector3.new(p.X, y, p.Z), Vector3.new(t.X, y, t.Z)
+					if open(over, p) and open(t, over) then return true end
+					if open(t, above) and open(above, p) then return true end
+				end
+			end
+		end
+		return false
+	end
+	A.linked = linked
+
+	-- Returns "stay" when you hit the fish from where you are, or the nearest open spot around it, or nil.
+	-- With a trail, the spot has to be linked to it.
+	local AROUND = { Vector3.new(4, 0, 0), Vector3.new(-4, 0, 0), Vector3.new(0, 0, 4), Vector3.new(0, 0, -4), Vector3.new(0, 4.5, 0), Vector3.new(0, -4.5, 0) }
+	local function standFor(root, fish, range, trail)
+		local list, here = dangers(fish, 90), root.Position
+		local d = (here - fish).Magnitude
+		if d > 10 and d < range * 0.75 and sees(here + Vector3.new(0, 1, 0), fish) and not hurts(here, list) then return "stay" end
+		local best, score
+		local tries = 36 -- a fish behind a wall is given up after this many spots
+		for _, r in { 24, 34, 16, 45 } do
+			if r <= range * 0.7 then
+				for _, up in { 0.3, 0.05, 0.7, -0.25 } do
+					for i = 0, 11 do
+						local a = i * math.pi / 6
+						local p = fish + Vector3.new(math.cos(a) * math.cos(up), math.sin(up), math.sin(a) * math.cos(up)) * r
+						local v = (p - here).Magnitude
+						if (not score or v < score) and not hurts(p, list) and not A.barred(p) and sees(p, fish) then
+							local open = true
+							for _, o in AROUND do
+								if blocked(p, p + o) then open = false break end
+							end
+							if open and trail then
+								open = tries > 0 and linked(trail, p)
+								if not open then tries -= 1 end
+							end
+							if open then best, score = p, v end
+						end
+					end
+				end
+			end
+			if best then return best end
+		end
+		return nil
+	end
+	A.standFor = standFor
+
+	-- Pulls you back to the hold spot, so you neither sink nor drift.
+	function A.holdPull(root)
+		local d = (A.hold - root.Position) * 8
+		return d.Magnitude > 60 and d.Unit * 60 or d
+	end
+
+	-- The gun's own functions, one set per gun tool.
+	local gunTool, gun
+	local function findGun(tool)
+		if gunTool == tool and gun then return gun end
+		gunTool, gun = tool, nil
+		local function mine(f)
+			for _, u in debug.getupvalues(f) do
+				if u == tool then return true end
+			end
+			return false
+		end
+		local modeAt
+		local fire = searchFunctions("fire", function(f)
+			if not mine(f) then return false end
+			modeAt = nil
+			for i, u in debug.getupvalues(f) do
+				if u == "" or u == "mouse" or u == "center" then modeAt = i end -- empty until the first equip
+			end
+			return modeAt ~= nil
+		end)
+		if not fire then return nil end
+		-- updateDetection holds no tool, so it is matched by the script it came from.
+		local env = getfenv(fire).script
+		local detect = searchFunctions("updateDetection", function(f) return getfenv(f).script == env end)
+		if not detect then return nil end
+		gun = { fire = fire, detect = detect, modeAt = modeAt }
+		-- Reads range and reload from the game again, in case a value was lost.
+		local stats = searchFunctions("refreshGunStats", function(f) return getfenv(f).script == env end)
+		if stats then
+			local ok, e = pcall(stats)
+			if not ok then log("gun stats error", e) end
+		end
+		return gun
+	end
+	A.findGun = findGun
+
+	-- Looks along the shot for one call and puts the view back before the next frame is drawn.
+	local function shoot(g, tool, box)
+		local cam = workspace.CurrentCamera
+		local muzzle = tool:FindFirstChild("handle") and tool.handle:FindFirstChild("muzzle")
+		if not muzzle then return false end
+		local was, mode = cam.CFrame, debug.getupvalue(g.fire, g.modeAt)
+		if type(mode) ~= "string" then mode = "mouse" end
+		cam.CFrame = CFrame.lookAt(muzzle.WorldPosition, box.Position)
+		debug.setupvalue(g.fire, g.modeAt, "center")
+		local before = debug.getupvalues(g.fire)
+		local ok, e = pcall(function()
+			g.detect()
+			g.fire()
+		end)
+		-- The reload timer is the one number the shot itself moves past the clock.
+		if not g.timerAt then
+			for i, u in debug.getupvalues(g.fire) do
+				if type(u) == "number" and u ~= before[i] and u > os.clock() then g.timerAt = i end
+			end
+		end
+		debug.setupvalue(g.fire, g.modeAt, mode)
+		cam.CFrame = was
+		if not ok then log("harpoon shot error", e) end
+		return ok
+	end
+
+	local function myXp()
+		local all = workspace:FindFirstChild("PlayerStats")
+		local mine = all and all:FindFirstChild(player.Name)
+		local st = mine and mine:FindFirstChild("Stats", true)
+		if not st or not st:FindFirstChild("xp") or not st:FindFirstChild("realLevel") then return nil end
+		-- Every level up takes 190 times the level, up to level 1000.
+		local l = st.realLevel.Value
+		return l <= 1000 and st.xp.Value + 95 * l * (l - 1) or nil
+	end
+	A.myXp = myXp
+
+	local function hooked(char)
+		return char:GetAttribute("HarpoonHooked") ~= nil or char:GetAttribute("HarpoonMinigame") ~= nil or Harpoon.ActiveMinigame ~= nil
+	end
+
+	local function goHome(h)
+		A.hold = nil
+		if not h.away then return end
+		h.away = false
+		local root = h.char.PrimaryPart
+		if root and h.hum.Health > 0 then settle(h.char, root, h.home, h.hadFloor, h.home()) end
+		if h.trail and not h.hadFloor then A.hold = h.home().Position end -- in open water you would sink or drift
+	end
+
+	-- Fish of an area's bestiary that you have not caught yet, by name.
+	local Bestiary = require(RS.shared.modules.Bestiary)
+	function A.areaHere()
+		local zone = player.Character and player.Character:FindFirstChild("zone")
+		zone = zone and zone.Value
+		if not zone then return nil end
+		for _, key in { "bestiary", "discover" } do
+			local v = zone:FindFirstChild(key)
+			if v and v.Value ~= "" and #Bestiary:GetCountedFishInBestiary(v.Value) > 0 then return v.Value end
+		end
+		for _, name in { zone.Name, zone:GetAttribute("ZoneGroup") } do
+			if #Bestiary:GetCountedFishInBestiary(name) > 0 then return name end
+		end
+		return nil
+	end
+	function A.missing(area)
+		local set, n, all = {}, 0, Bestiary:GetCountedFishInBestiary(area)
+		for _, name in all do
+			if not Bestiary:IsFishDiscovered(player, name) then
+				set[name] = true
+				n += 1
+			end
+		end
+		return set, n, #all
+	end
+
+	function A.cageOnly(name)
+		local hint = FishLib[name] and FishLib[name].Hint
+		return hint ~= nil and tostring(hint):lower():find("crab cage") ~= nil
+	end
+
+	-- The game never lets a cage catch a fish whose lightest weight is above the cage's limit.
+	local Cages = require(RS.shared.modules.library.crabcages).byName
+	function A.cageHolds(cage, name)
+		local c, f = Cages[cage], FishLib[name]
+		return c ~= nil and f ~= nil and c.Strength >= f.WeightPool[1] / 10
+	end
+
+	-- Every fish the water around you gives, by name. Nil when the game lists nothing for it.
+	-- Isonade counts for Vertigo and bites only at the whirlpool on the surface, so the bestiary alone is not enough.
+	local Pools = require(RS.shared.modules.library.fish.zones)
+	function A.bites(area)
+		local root = player.Character and player.Character.PrimaryPart
+		local all = workspace:FindFirstChild("zones") and workspace.zones:FindFirstChild("fishing")
+		if not root or not all then return nil end
+		local names = { [area] = true }
+		for _, z in all:GetChildren() do
+			if z:IsA("BasePart") and not names[z.Name] and Pools[z.Name] then
+				local p, half = z.CFrame:PointToObjectSpace(root.Position), z.Size / 2
+				local off = Vector3.new(math.max(math.abs(p.X) - half.X, 0), math.max(math.abs(p.Y) - half.Y, 0), math.max(math.abs(p.Z) - half.Z, 0))
+				if off.Magnitude < 60 then names[z.Name] = true end
+			end
+		end
+		local set
+		for name in names do
+			for _, fish in Pools[name] and Pools[name].Pool or {} do
+				set = set or {}
+				set[fish] = true
+			end
+		end
+		return set
+	end
+	-- Why a missing fish does not come here, or nil.
+	function A.whyNot(name, bites, by)
+		if by[name] then return nil end
+		if A.cageOnly(name) then return "Crab cage" end
+		if bites and not bites[name] then return "Not in this water" end
+		return nil
+	end
+
+	function A.caught(name) return (Bestiary:IsFishDiscovered(player, name)) end
+
+	-- Where a fish bites: { text, best, pos, here }. The game loads fishing water only around you, so far water gives its place.
+	local Rods = require(RS.shared.modules.library.rods)
+	local CrabPools = require(RS.shared.modules.library.fish.zones.crabzone)
+	function A.whereTo(name)
+		local f, root = FishLib[name], player.Character and player.Character.PrimaryPart
+		if not f or not root then return nil end
+		local best = {}
+		if f.FavouriteTime and f.FavouriteTime ~= "None" then table.insert(best, f.FavouriteTime == "Day" and "by day" or "at night") end
+		if type(f.FavouriteBait) == "string" and f.FavouriteBait ~= "None" then table.insert(best, f.FavouriteBait .. (f.FavouriteBait:lower():find("bait$") and "" or " bait")) end
+		if f.Weather and f.Weather[1] and f.Weather[1] ~= "None" then table.insert(best, table.concat(f.Weather, " or "):lower() .. " weather") end
+		local out = { best = #best > 0 and "Best " .. table.concat(best, ", ") or "Any time, any bait" }
+
+		local cage = A.cageOnly(name)
+		-- The game never lets a rod catch a fish whose lightest weight is above the rod's limit.
+		local rod = Rods[player:GetAttribute("CurrentRod")]
+		if not cage and rod and tonumber(rod.Strength) and f.WeightPool and f.WeightPool[1] / 10 > rod.Strength then
+			out.best = string.format("Your rod holds %s kg, this needs %s kg", commas(rod.Strength), commas(f.WeightPool[1] / 10))
+			out.weak = true
+		end
+		local e = not cage and swimming()[name]
+		if e then
+			local near
+			for _, x in e.list do
+				if not near or x.dist < near.dist then near = x end
+			end
+			out.text, out.pos, out.here = "Swimming near you, use the harpoon", near.box.Position, true
+			if out.weak then out.best = "Your rod is too weak for it" end
+			return out
+		end
+
+		local names = {}
+		for zone, z in cage and CrabPools or Pools do
+			if type(z) == "table" and z.Pool and table.find(z.Pool, name) then names[zone] = type(z.DisplayName) == "string" and z.DisplayName or zone end
+		end
+		-- The closest water wins. In the same water, a patch that favours this fish comes first and other fish's patches last.
+		local pick, cost
+		for _, z in workspace.zones.fishing:GetChildren() do
+			local tag = cage and z:FindFirstChild("CrabZone")
+			local key = z:IsA("BasePart") and (cage and (tag and tostring(tag.Value) or "") or z.Name)
+			if key and names[key] then
+				local p, half = z.CFrame:PointToObjectSpace(root.Position), z.Size / 2
+				local off = Vector3.new(math.max(math.abs(p.X) - half.X, 0), math.max(math.abs(p.Y) - half.Y, 0), math.max(math.abs(p.Z) - half.Z, 0)).Magnitude
+				local patch = z:FindFirstChild("Abundance")
+				local c = math.max(off - 60, 0) + (patch and (tostring(patch.Value) == name and 0 or 2) or 1)
+				if not cost or c < cost then pick, cost, out.off, out.water = z, c, off, names[key] end
+			end
+		end
+		out.names = names
+		if pick then
+			out.zone = pick
+			out.pos = pick.Position + Vector3.new(0, pick.Size.Y / 2, 0)
+			out.here = out.off < 60
+			if out.here then
+				out.text = cage and (A.cageHolds("Crab Cage", name) and "Put a crab cage in this water" or "Put a Reinforced Crab Cage in this water") or "Bites right here, cast into this water"
+				return out
+			end
+		else
+			local list = {}
+			for zone, shown in names do table.insert(list, { zone, shown }) end
+			table.sort(list, function(a, b) return a[1] < b[1] end)
+			if f.From == "Second Sea" and game.PlaceId == 16732694052 then
+				out.text = "Second Sea" .. (list[1] and ", " .. list[1][2] or "")
+				return out
+			end
+			local limited = f.Rarity == "Limited"
+			-- Water that shares no name with the fish's home opens at random, like the whirlpool.
+			local word = tostring(f.From):match("%w+")
+			local fixed = list[1] == nil
+			for _, n in list do
+				if word and n[1]:find(word, 1, true) then fixed = true end
+				for _, z in workspace.zones.player:GetChildren() do
+					if z.Name == n[1] then fixed = true end
+				end
+			end
+			if not fixed and not cage then
+				out.roams, out.water, out.trip = true, list[1][2], "search"
+				out.text = out.water .. (limited and ", limited event" or ", not open near you")
+				return out
+			end
+			table.insert(list, { f.From, f.From })
+			for _, n in list do
+				for _, z in workspace.zones.player:GetChildren() do
+					if z.Name == n[1] and z:IsA("BasePart") and (not out.pos or (z.Position - root.Position).Magnitude < (out.pos - root.Position).Magnitude) then
+						out.pos, out.water, out.place = z.Position, n[2], z.Name
+					end
+				end
+			end
+			if not out.pos then
+				out.text = list[1][2] and list[1][2] .. (limited and ", limited event" or ", none loaded near you") or tostring(f.Hint or "The game does not say where")
+				return out
+			end
+		end
+		-- North is -Z, like on the map.
+		local near, gap
+		for _, r in A.regions do
+			local d = Vector2.new(out.pos.X - r.x, out.pos.Z - r.z)
+			if not gap or d.Magnitude < gap.Magnitude then near, gap = r, d end
+		end
+		out.region = near
+		out.text = out.water
+		if near and gap.Magnitude > math.max(near.w, near.d) / 2 then
+			local way = math.floor(math.deg(math.atan2(gap.X, -gap.Y)) / 45 + 0.5) % 8 + 1
+			out.text ..= string.format(", %s of %s", ({ "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" })[way], near.label or near.name)
+		elseif near and near.name ~= out.water then
+			out.text ..= ", at " .. (near.label or near.name)
+		end
+		out.trip = A.tripFor(out)
+		if not out.trip then out.text ..= A.guarded(out.pos) and ", guarded" or ", no teleport" end
+		return out
+	end
+
+	local function fishWithRod(h)
+		if h.away then
+			h.note = "Going back to fish"
+			goHome(h)
+		end
+		local name = player:GetAttribute("CurrentRod")
+		local rod = name and (h.char:FindFirstChild(name) or player.Backpack:FindFirstChild(name))
+		if not rod then
+			h.note = "Looking for fish"
+			return task.wait(0.5)
+		end
+		if rod.Parent ~= h.char then
+			h.hum:UnequipTools()
+			h.hum:EquipTool(rod)
+			task.wait(0.4)
+		end
+		A.forceCast = true
+		h.note = string.format("Fishing, %d missing", h.left)
+		task.wait(0.2)
+	end
+
+	local function step(h)
+		if h.area then
+			h.only, h.left, h.all = A.missing(h.area)
+			if h.left == 0 then
+				h.stop = h.area .. " bestiary complete"
+				return
+			end
+			local reachable = false
+			local bites, by, rest = A.bites(h.area), swimming(), {}
+			for name in h.only do
+				if A.whyNot(name, bites, by) then table.insert(rest, name) else reachable = true end
+			end
+			if not reachable then
+				h.stop = "Done here. The rod does not catch these: " .. table.concat(rest, ", ")
+				return
+			end
+			local gun_ = Data.PlayerDataReplicator:TryIndex({ "HarpoonGuns", "Equipped" })
+			local armed = gun_ and (h.char:FindFirstChild(gun_) or player.Backpack:FindFirstChild(gun_))
+			if not armed or not findBest(swimming(), "xp", nil, h.skip, h.only) then
+				if h.char ~= player.Character then
+					h.stop = "You respawned"
+					return
+				end
+				return fishWithRod(h)
+			end
+			-- The harpoon waits until the line is in.
+			A.forceCast = false
+		end
+		local block, char, hum = travelBlock(false, true)
+		if block then
+			h.note = block
+			return task.wait(0.5)
+		end
+		if char ~= h.char then
+			h.stop = "You respawned"
+			return
+		end
+		local name = Data.PlayerDataReplicator:TryIndex({ "HarpoonGuns", "Equipped" })
+		local stats = HarpoonGuns[name]
+		local tool = name and (char:FindFirstChild(name) or player.Backpack:FindFirstChild(name))
+		if not stats or not tool then
+			h.stop = "You need a harpoon gun"
+			return
+		end
+		-- The server's own timer starts at the shot. The gun's script starts a second one after the catch,
+		-- and that one only counts when the server turned down early shots.
+		local function left()
+			local server = (char:GetAttribute("HarpoonReloadUntil") or 0) - workspace:GetServerTimeNow() + 0.1
+			return math.max(server, (A.quick and h.shotReady or h.ready) - os.clock())
+		end
+		local waiting = left() > 0.6
+		local within
+		if h.trail then
+			local start = h.home().Position
+			h.trail[1] = start + Vector3.new(0, 1, 0)
+			within = function(p) return (p - start).Magnitude <= cfg.huntRange end
+		end
+		local mints = not h.area and cfg.huntFor == "Mints"
+		local target = findBest(swimming(), mints and "mints" or "xp", nil, h.skip, h.only, within)
+		if not target or target.value <= 0 then
+			h.note = (h.walled or 0) > os.clock() and "Fish here are behind walls" or mints and "Looking for Fischmas fish" or "Looking for fish"
+			h.idle = h.idle or os.clock()
+			if os.clock() - h.idle > 3 then goHome(h) end
+			return task.wait(0.5)
+		end
+		h.idle = nil
+		h.note = (waiting and "Reloading, next " or "Going for ") .. target.name
+		local root, range = char.PrimaryPart, stats.Range or 60
+		-- Follows the fish during the reload, in steps, so the next shot starts next to it.
+		if waiting and os.clock() < (h.nextMove or 0) then return task.wait(0.1) end
+		local spot = standFor(root, target.box.Position, range, not cfg.huntWalls and h.trail or nil)
+		if not spot then
+			h.walled = os.clock() + 20
+			h.wallSkip[target.uid] = true
+			h.skip[target.uid] = os.clock() + 20
+			return
+		end
+		if tool.Parent ~= char then
+			hum:UnequipTools()
+			hum:EquipTool(tool)
+			task.wait(0.3)
+		end
+		local g = findGun(tool)
+		if not g then
+			h.stop = "The gun did not load, try again"
+			return
+		end
+		if spot ~= "stay" then
+			if not h.away and not h.trail then
+				h.home, h.hadFloor = rememberPlace(root), floorUnder(root)
+			end
+			h.away = true
+			root.AssemblyLinearVelocity = Vector3.zero
+			char:PivotTo(CFrame.lookAt(spot, Vector3.new(target.box.Position.X, spot.Y, target.box.Position.Z)))
+			A.hold = spot
+			-- Spots behind a wall stay off the trail, so turning walls back off keeps you on your side.
+			if h.trail and not cfg.huntWalls then
+				local near = false
+				for _, t in h.trail do near = near or (t - spot).Magnitude < 20 end
+				if not near then
+					table.insert(h.trail, spot)
+					-- A new spot opens new ways, so fish given up before get another look.
+					for uid in h.wallSkip do h.skip[uid] = nil end
+					table.clear(h.wallSkip)
+					if #h.trail > 40 then table.remove(h.trail, 2) end
+				end
+			end
+			h.nextMove = os.clock() + 1.5
+			task.wait(0.4) -- the server needs your new place first
+		end
+		if waiting then return task.wait(0.1) end
+		while left() > 0 and not h.stop do task.wait() end
+		if h.stop or not target.box.Parent then return end
+		if not sees(root.Position + Vector3.new(0, 1, 0), target.box.Position) or (root.Position - target.box.Position).Magnitude > range * 0.9 then return end
+		local xp, began = myXp(), os.clock()
+		local early = A.quick and began < h.ready
+		if early then
+			-- Clears the gun script's second timer.
+			if g.timerAt then debug.setupvalue(g.fire, g.timerAt, 0) end
+		end
+		local lastRec = A.pullRec
+		if not shoot(g, tool, target.box) then
+			h.stop = "The gun failed, see the console"
+			return
+		end
+		A.shots += 1
+		h.shotReady = os.clock() + (stats.Reload or 2) + 0.1
+		h.ready = h.shotReady
+		while os.clock() - began < 3 and not hooked(char) and not h.stop do task.wait(0.05) end
+		if not hooked(char) then
+			if early then
+				A.earlyMisses += 1
+				if A.earlyMisses >= 2 then
+					A.quick = false
+					log("early shots do not land, back to the full reload")
+				end
+			end
+			h.miss[target.uid] = (h.miss[target.uid] or 0) + 1
+			if h.miss[target.uid] >= 2 then h.skip[target.uid] = os.clock() + 60 end
+			log("harpoon missed", target.name)
+			return
+		end
+		if early then A.earlyMisses = 0 end
+		while hooked(char) and os.clock() - began < 90 and hum.Health > 0 and A.alive do task.wait(0.1) end
+		h.ready = os.clock() + (stats.Reload or 2) + 0.1
+		log(string.format("server reload left after the catch: %.1fs", (char:GetAttribute("HarpoonReloadUntil") or 0) - workspace:GetServerTimeNow()))
+		-- The XP arrives a moment later, so it is read on the side.
+		-- Another fish sometimes swims into the shot, so the XP goes to the one the line held.
+		local rec = A.pullRec
+		local name = rec ~= lastRec and rec.won and FishLib[rec.fish] and rec.fish or nil
+		task.delay(1, function()
+			local now = myXp()
+			local got, base = xp and now and now - xp or 0, name and tonumber(FishLib[name].XP) or 0
+			if name and got > 0 then
+				log(string.format("%s gave %s XP, base %s", name, commas(got), commas(base)))
+				A.lastXp = { fish = name, got = got, base = base }
+				local seen = cfg.xpSeen[name]
+				cfg.xpSeen[name] = math.round(seen and seen + (got - seen) * 0.3 or got)
+				save()
+			end
+		end)
+	end
+
+	A.shots, A.quick, A.earlyMisses = 0, true, 0
+	local function run(h)
+		while A.alive and not h.stop do
+			local ok, e = pcall(step, h)
+			if not ok then
+				log("auto harpoon error", e)
+				h.stop = "It failed, see the console"
+			end
+			task.wait()
+		end
+		A.forceCast = false
+		if not A.alive then return end
+		-- A fish on the line is finished first, unless you are getting hurt.
+		local t0 = os.clock()
+		local function biting()
+			local _, state = heldRod()
+			return state ~= nil and state.Value > SEARCHING
+		end
+		while not h.hurt and (hooked(h.char) or A.reel or biting()) and os.clock() - t0 < 60 do task.wait(0.1) end
+		h.note = "Going back"
+		pcall(goHome, h)
+		if h.hum.Health > 0 then
+			h.hum:UnequipTools()
+			if h.tool and h.tool.Parent == player.Backpack then h.hum:EquipTool(h.tool) end
+		end
+		A.hold, A.hunting = nil, nil
+		if type(h.stop) == "string" then notify(h.stop) end
+		A.controls[h.area and "area" or "hunt"]:Set(false)
+	end
+
+	-- forArea = true completes the bestiary of the area you stand in.
+	function A.hunt(on, forArea)
+		local now = A.hunting
+		if not on then
+			if now and (now.area ~= nil) == (forArea == true) then now.stop = now.stop or true end
+			return
+		end
+		if now and (now.area ~= nil) == (forArea == true) then return end
+		local block, char, hum
+		if now then
+			block = now.area and "Turn off Complete this area first" or "Turn off Auto harpoon first"
+		else
+			block, char, hum = travelBlock()
+		end
+		if not block and (A.travelling or A.selling) then block = "Wait for the trip to end" end
+		local area = not block and forArea and A.areaHere() or nil
+		if not block and forArea and not area then block = "This place has no bestiary" end
+		if block then
+			notify(block)
+			return task.defer(function() A.controls[forArea and "area" or "hunt"]:Set(false) end)
+		end
+		if cfg.cast then A.controls.cast:Set(false) end
+		local h = { char = char, hum = hum, hp = hum.Health, skip = {}, wallSkip = {}, miss = {}, ready = 0, shotReady = 0, note = "Looking for fish", area = area, tool = char:FindFirstChildOfClass("Tool") }
+		if not area then
+			-- Your start stays fixed for the whole run, so it never wanders off to another place.
+			local root = char.PrimaryPart
+			h.home, h.hadFloor = rememberPlace(root), floorUnder(root)
+			h.trail = { root.Position + Vector3.new(0, 1, 0) }
+			if not h.hadFloor then A.hold = root.Position end
+		end
+		A.hunting = h
+		task.spawn(run, h)
+	end
+
+	table.insert(conns, RunService.PreSimulation:Connect(function()
+		local h = A.hunting
+		if not h then return end
+		local root = h.char.PrimaryPart
+		if not root then
+			h.stop = h.stop or "You respawned"
+			return
+		end
+		h.hp = math.max(h.hp, h.hum.Health)
+		if h.hum.Health < h.hp - 15 and not h.hurt then
+			h.hurt, h.stop = true, "You took damage, so it stopped"
+			log("auto harpoon stopped at health", math.floor(h.hum.Health), "place", tostring(root.Position))
+			if h.home and h.hum.Health > 0 then
+				A.hold = nil
+				root.AssemblyLinearVelocity = Vector3.zero
+				h.char:PivotTo(h.home())
+			end
+		end
+		if A.hold and not A.breathing and not root.Anchored then root.AssemblyLinearVelocity = A.holdPull(root) end
+	end))
+end
+
+---------------------------------------------------------------- caves
+
+-- Zone name, where it is, and the game's own arrival spot when it has one. Places the game guards are left out,
+-- and so are the submarine layers, the freezing mountain and the boss trials, which hurt you without the right gear.
+local CAVES = {
+	{ "Vertigo", "Strange Whirlpool", "vertigo" },
+	{ "Desolate Deep", "Near Sunstone", "desolate" },
+	{ "Brine Pool", "Desolate Deep" },
+	{ "Trident", "Desolate Deep", "trident" },
+	{ "Luminescent Cavern", "Past Desolate Deep" },
+	{ "Crimson Cavern", "Past Luminescent" },
+	{ "Keepers Altar", "Under Statue" },
+	{ "Enchanted Crevice", "Keepers Altar" },
+	{ "Atlantis", "Under Grand Reef" },
+	{ "Ancient Archives", "Under Ancient Isle" },
+	{ "Cultist Lair", "Under Terrapin" },
+	{ "Oscar's Locker", "South of Terrapin", nil, Vector3.new(240, -452, 3460) }, -- flooded, so it has a fixed spot below the door
+	{ "Carrot Garden", "Under Mushgrove" },
+	{ "Snowburrow", "Snowcap" },
+}
+A.caves = CAVES
+
+-- Places under the map. They load only while you are there, so you hang still in the air until the ground arrives.
+function A.cave(name)
+	if A.travelling then return false end
+	local zone, tp, wet
+	for _, z in workspace.zones.player:GetChildren() do
+		if z.Name == name and z:IsA("BasePart") and (not zone or z.Size.Magnitude > zone.Size.Magnitude) then zone = z end
+	end
+	for _, c in CAVES do
+		if c[1] == name then tp, wet = c[3], c[4] end
+	end
+	if zone and guarded(zone.Position) then
+		notify("The game guards that area")
+		return false
+	end
+	if not zone then
+		notify("The game has no " .. name .. " here")
+		return false
+	end
+	local block, char, hum = travelBlock()
+	if block then
+		notify(block)
+		return false
+	end
+	A.travelling = true
+	local root = char.PrimaryPart
+	local goHome, hadFloor = rememberPlace(root), floorUnder(root)
+	local start = goHome()
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char, workspace.zones }
+	params.RespectCanCollide = true
+	local bad = {} -- spots you fell from
+	-- Flat, dry, open ground under a point, outside guarded and deadly areas.
+	local function standAt(from, depth)
+		local hit = workspace:Raycast(from, Vector3.new(0, -depth, 0), params)
+		if not hit or hit.Normal.Y < 0.9 or hit.Material == Enum.Material.Water then return nil end
+		if hit.Instance ~= workspace.Terrain and not hit.Instance.Anchored then return nil end
+		local p = hit.Position + Vector3.new(0, 3.4, 0)
+		if workspace:Raycast(p, Vector3.new(0, 6, 0), params) then return nil end
+		for _, o in SIDES do
+			local side = workspace:Raycast(p + o, Vector3.new(0, -5, 0), params)
+			if not side or side.Material == Enum.Material.Water then return nil end
+		end
+		for _, b in bad do
+			if (p - b).Magnitude < 25 then return nil end
+		end
+		if guarded(p) or A.deadly(p) then return nil end
+		return p
+	end
+	local function look()
+		if wet then
+			local under = RaycastParams.new()
+			under.FilterDescendantsInstances = params.FilterDescendantsInstances
+			under.RespectCanCollide, under.IgnoreWater = true, true
+			local hit = workspace:Raycast(wet + Vector3.new(0, 2, 0), Vector3.new(0, -14, 0), under)
+			local p = hit and hit.Position + Vector3.new(0, 3.4, 0)
+			return p and not guarded(p) and not A.deadly(p) and p or nil, "fixed spot"
+		end
+		-- The game's own arrival points come first.
+		local folder, spots = workspace.world.spawns:FindFirstChild(name), workspace.world.spawns:FindFirstChild("TpSpots")
+		local own = folder and folder:GetDescendants() or {}
+		if tp and spots and spots:FindFirstChild(tp) then table.insert(own, spots[tp]) end
+		for _, d in own do
+			local p = d:IsA("BasePart") and standAt(d.Position + Vector3.new(0, 3, 0), 40)
+			if p then return p, "game spot" end
+		end
+		local best, score
+		local half = zone.Size / 2
+		local function inside(p)
+			local l = zone.CFrame:PointToObjectSpace(p)
+			return math.abs(l.X) < half.X and math.abs(l.Y) < half.Y and math.abs(l.Z) < half.Z
+		end
+		local function try(p, v)
+			if p and inside(p) and (not score or v < score) then best, score = p, v end
+		end
+		-- Then beside a character, since they stand where players walk.
+		for _, m in workspace.world:FindFirstChild("npcs") and workspace.world.npcs:GetChildren() or {} do
+			local at = m:IsA("Model") and m:GetPivot().Position
+			if at and inside(at) then
+				for i = 0, 7 do
+					local a = i * math.pi / 4
+					try(standAt(at + Vector3.new(math.cos(a) * 7, 3, math.sin(a) * 7), 12), (at - zone.Position).Magnitude)
+				end
+			end
+		end
+		if best then return best, "beside a character" end
+		-- Then open ground under a roof, at a few heights. No roof means the outside of the cave's shell.
+		local reach = Vector3.new(math.min(half.X, 300), 0, math.min(half.Z, 300))
+		for _, h in { 0, 0.4, -0.4, 0.8, -0.7 } do
+			for i = -6, 6 do
+				for j = -6, 6 do
+					local from = zone.CFrame * Vector3.new(reach.X * i / 6.5, half.Y * h, reach.Z * j / 6.5)
+					local p = standAt(from, half.Y)
+					if p and workspace:Raycast(p, Vector3.new(0, 500, 0), params) then try(p, (p - zone.Position).Magnitude) end
+				end
+			end
+			if best then return best, "ground" end
+		end
+		return nil, "ground"
+	end
+	local spot, source
+	local ok, e = pcall(function()
+		if cfg.cast then A.controls.cast:Set(false) end
+		hum:UnequipTools()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.Anchored = true
+		char:PivotTo(CFrame.new(zone.Position) * root.CFrame.Rotation)
+		local t0, seen = os.clock(), nil
+		while os.clock() - t0 < 20 and #bad < 4 and A.alive and hum.Health > 0 do
+			task.wait(0.5)
+			local p, from = look()
+			-- The same answer twice means the ground there has settled.
+			if not (p and seen and (p - seen).Magnitude < 1) then
+				seen = p
+				continue
+			end
+			char:PivotTo(CFrame.new(p) * root.CFrame.Rotation)
+			task.wait(0.3)
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.Anchored = false
+			-- Catches a fall and tries somewhere else.
+			local t1, fell = os.clock(), false
+			while os.clock() - t1 < 1.5 and not fell do
+				task.wait()
+				fell = root.Position.Y < p.Y - 8
+			end
+			if not fell then
+				spot, source = p, from
+				break
+			end
+			log("fell at", name, tostring(p), from)
+			table.insert(bad, p)
+			seen = nil
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.Anchored = true
+			char:PivotTo(CFrame.new(zone.Position) * root.CFrame.Rotation)
+		end
+	end)
+	if not ok then log("cave trip error", e) end
+	if hum.Health > 0 and not (ok and spot) then settle(char, root, goHome, hadFloor, start) end
+	root.Anchored = false
+	A.travelling = false
+	local there = ok and spot ~= nil
+	log(string.format("trip to %s: %s", name, there and source or "no safe ground, went back"))
+	if A.alive then notify(there and "Arrived at " .. name or "No safe ground at " .. name .. ", so you are back") end
+	return there, spot
+end
+
+-- Open sea has no ground, and the server refuses casts from thin air. Your own boat counts as ground.
+local function myBoat()
+	local all = workspace.active:FindFirstChild("boats")
+	local mine = all and all:FindFirstChild(player.Name)
+	return mine and mine:FindFirstChildOfClass("Model")
+end
+
+local function leaveBoat(hum)
+	local boat = myBoat()
+	if hum and hum.SeatPart and boat and hum.SeatPart:IsDescendantOf(boat) then
+		hum.Sit = false
+		task.wait(0.5)
+	end
+end
+
+-- Asks the game for a boat you own, the same way its boat menu does. You start in the owner seat.
+local function callBoat(hum)
+	local stats = workspace.PlayerStats[player.Name].T[player.Name]
+	local owned = stats:FindFirstChild("Boats") and stats.Boats:GetChildren()[1]
+	if not owned then return nil, "You need a boat for open sea" end
+	local net = require(RS.packages.Net)
+	local answered = false
+	task.spawn(function()
+		pcall(function() net:RemoteFunction("Boats/Spawn"):InvokeServer(owned.Name) end)
+		answered = true
+	end)
+	local t0 = os.clock()
+	while os.clock() - t0 < 8 do
+		task.wait(0.1)
+		local boat = myBoat()
+		if answered and boat and hum.SeatPart and hum.SeatPart:IsDescendantOf(boat) then return boat end
+	end
+	return nil, "The game gave you no boat"
+end
+
+-- Stands you beside a patch of water, facing its middle. Dry ground first, your boat at sea.
+function A.toWater(zone, name)
+	if A.travelling then return false end
+	leaveBoat(player.Character and player.Character:FindFirstChildOfClass("Humanoid"))
+	local block, char, hum = travelBlock()
+	if block then
+		notify(block)
+		return false
+	end
+	A.travelling = true
+	local mid, size, frame = zone.Position, zone.Size, zone.CFrame
+	local top = mid.Y + size.Y / 2
+	local why = "No safe place beside that water"
+	local ok, spot = pcall(function()
+		load(mid.X, mid.Z)
+		local dry
+		if math.max(size.X, size.Z) <= 400 then
+			dry = nearest(mid.X, mid.Z, math.max(size.X, size.Z) / 2 + 30, 5, top + 45, function(p, ring)
+				local l = frame:PointToObjectSpace(p)
+				local off = math.max(math.abs(l.X) - size.X / 2, math.abs(l.Z) - size.Z / 2)
+				return off > 3 and off < 25 and not guarded(p) and not A.deadly(p) and ring or nil
+			end)
+		end
+		if cfg.cast then A.controls.cast:Set(false) end
+		if dry then
+			local late, c, h = travelBlock()
+			if late then why = late return nil end
+			char, hum = c, h
+			hum:UnequipTools()
+			char.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+			char:PivotTo(CFrame.lookAt(dry, Vector3.new(mid.X, dry.Y, mid.Z)))
+			return dry
+		end
+		-- One of the four sides, clear of the water you want so a whirlpool does not take you.
+		local params = RaycastParams.new()
+		params.FilterDescendantsInstances = { char, workspace.zones }
+		local over = OverlapParams.new()
+		over.FilterDescendantsInstances = { char, workspace.zones, myBoat() }
+		over.RespectCanCollide = true
+		local at
+		for _, d in { Vector3.zAxis, -Vector3.zAxis, Vector3.xAxis, -Vector3.xAxis } do
+			local pad = math.max(size.X, size.Z) > 400 and -30 or 9
+			local p = frame * (d * (size / 2 + Vector3.new(pad, 0, pad)))
+			local hit = workspace:Raycast(Vector3.new(p.X, top + 40, p.Z), Vector3.new(0, -80, 0), params)
+			if hit and hit.Material == Enum.Material.Water then
+				p = Vector3.new(p.X, hit.Position.Y, p.Z)
+				if not guarded(p) and not A.deadly(p) and #workspace:GetPartBoundsInBox(CFrame.new(p), Vector3.new(24, 8, 24), over) == 0 then
+					at = p
+					break
+				end
+			end
+		end
+		if not at then return nil end
+		local late, c, h = travelBlock()
+		if late then why = late return nil end
+		char, hum = c, h
+		hum:UnequipTools()
+		local boat, no = callBoat(hum)
+		if not boat then why = no return nil end
+		local y = boat:GetPivot().Y
+		if math.abs(y - at.Y) > 8 then y = at.Y end
+		local frameTo = CFrame.lookAt(Vector3.new(at.X, y, at.Z), Vector3.new(mid.X, y, mid.Z)) * CFrame.Angles(0, math.pi / 2, 0)
+		local t0 = os.clock()
+		while os.clock() - t0 < 1 and hum.SeatPart do
+			boat:PivotTo(frameTo)
+			hum.SeatPart.AssemblyLinearVelocity, hum.SeatPart.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+			task.wait()
+		end
+		task.wait(0.5)
+		hum.Sit = false
+		task.wait(1)
+		local root = char.PrimaryPart
+		root.CFrame = CFrame.lookAt(root.Position, Vector3.new(mid.X, root.Position.Y, mid.Z))
+		return at
+	end)
+	if not ok then log("water trip error", spot) end
+	local there = false
+	if ok and spot then
+		task.wait(0.5)
+		local off = (char.PrimaryPart.Position - spot) * Vector3.new(1, 0, 1)
+		there, why = off.Magnitude < 20, "You did not stay there"
+	end
+	A.travelling = false
+	log("water trip to", name, there and tostring(spot) or why)
+	if A.alive then notify(there and "Arrived at " .. name or why) end
+	return there, spot
+end
+
+-- Some water opens at random for a few minutes. This loads the sea spot by spot from where you stand and stops at the first match.
+function A.findWater(names)
+	local function look()
+		for _, z in workspace.zones.fishing:GetChildren() do
+			if z:IsA("BasePart") and names[z.Name] then return z end
+		end
+	end
+	local spots = {}
+	for x = -4000, 3200, 800 do
+		for z = -3000, 2800, 800 do table.insert(spots, Vector3.new(x, 130, z)) end
+	end
+	local from = Vector3.new(500, 130, 300) -- most of it opens around Moosewood
+	table.sort(spots, function(a, b) return (a - from).Magnitude < (b - from).Magnitude end)
+	local found = look()
+	for _, p in spots do
+		if found or not A.alive then break end
+		streamAround(p, 2)
+		task.wait(0.2)
+		found = look()
+	end
+	return found
+end
+
+-- Goes to where a fish bites. Water loads only close by, so a far trip lands in the area first and then moves to the water.
+function A.goFish(fish)
+	if A.travelling or A.searching then return end
+	for hop = 1, 2 do
+		local at = A.whereTo(fish)
+		if not at then return end
+		if at.here then return hop == 1 and notify("You are at its water already") end
+		if at.roams then
+			notify("Searching the sea for " .. at.water)
+			A.searching = true
+			local ok, zone = pcall(A.findWater, at.names)
+			A.searching = false
+			if not A.alive then return end
+			if not ok then log("search error", zone) end
+			if not ok or not zone then return notify("No " .. at.water .. " is open now, try again later") end
+			return A.toWater(zone, at.water)
+		end
+		local trip, cave
+		if at.pos then trip, cave = A.tripFor(at) end
+		if not trip then
+			if hop == 1 then notify("No teleport for " .. fish) end
+			return
+		end
+		local done
+		if trip == "cave" then
+			return A.cave(cave)
+		elseif trip == "water" then
+			return A.toWater(at.zone, at.water)
+		else
+			if hop == 2 then return end
+			done = A.travel(at.region)
+		end
+		if not done then return end
+		task.wait(1)
+	end
+end
+
+-- Stands you beside a known point, on land or on the sea floor. exact() returns a better point once the place has loaded.
+function A.toPoint(point, label, exact)
+	if A.travelling or A.searching then return false end
+	leaveBoat(player.Character and player.Character:FindFirstChildOfClass("Humanoid"))
+	local block, char, hum = travelBlock()
+	if block then
+		notify(block)
+		return false
+	end
+	A.travelling = true
+	local root = char.PrimaryPart
+	local goHome, hadFloor = rememberPlace(root), floorUnder(root)
+	local start = goHome()
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char, workspace.zones }
+	params.RespectCanCollide, params.IgnoreWater = true, true
+	local bad = {} -- spots you fell from
+	local function look()
+		local target = exact and exact() or not exact and point
+		if not target then return nil end
+		for _, ring in { 5, 8, 12, 18, 25 } do
+			for i = 0, 11 do
+				local a = i * math.pi / 6
+				local hit = workspace:Raycast(target + Vector3.new(math.cos(a) * ring, 6, math.sin(a) * ring), Vector3.new(0, -18, 0), params)
+				if hit and hit.Normal.Y > 0.85 and (hit.Instance == workspace.Terrain or hit.Instance.Anchored) then
+					local p, firm = hit.Position + Vector3.new(0, 3.4, 0), 0
+					for _, o in SIDES do
+						if workspace:Raycast(p + o, Vector3.new(0, -5, 0), params) then firm += 1 end
+					end
+					local open = not workspace:Raycast(p, Vector3.new(0, 3, 0), params)
+					-- A wall between you and the point means the wrong room. The point's own model does not count.
+					local eye = target + Vector3.new(0, 2, 0)
+					local wall = workspace:Raycast(p, eye - p, params)
+					local clear = not wall or (wall.Position - eye).Magnitude < 4
+					local fell = false
+					for _, b in bad do fell = fell or (p - b).Magnitude < 4 end
+					if firm == 4 and open and clear and not fell and not A.barred(p) and not A.deadly(p) then return p, target end
+				end
+			end
+		end
+	end
+	local spot
+	local ok, e = pcall(function()
+		if cfg.cast then A.controls.cast:Set(false) end
+		hum:UnequipTools()
+		streamAround(point, 3)
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.Anchored = true
+		local hold = CFrame.new(point + Vector3.new(0, 5, 0)) * root.CFrame.Rotation
+		char:PivotTo(hold)
+		local t0, seen = os.clock(), nil
+		while os.clock() - t0 < 15 and #bad < 4 and A.alive and hum.Health > 0 do
+			task.wait(0.4)
+			local p, target = look()
+			if not (p and seen and (p - seen).Magnitude < 1) then
+				seen = p
+				continue
+			end
+			char:PivotTo(CFrame.lookAt(p, Vector3.new(target.X, p.Y, target.Z)))
+			task.wait(0.3)
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.Anchored = false
+			local t1, fell = os.clock(), false
+			while os.clock() - t1 < 1.2 and not fell do
+				task.wait()
+				fell = root.Position.Y < p.Y - 8
+			end
+			if not fell then
+				spot = p
+				break
+			end
+			table.insert(bad, p)
+			seen = nil
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.Anchored = true
+			char:PivotTo(hold)
+		end
+	end)
+	if not ok then log("point trip error", e) end
+	if hum.Health > 0 and not spot then settle(char, root, goHome, hadFloor, start) end
+	root.Anchored = false
+	A.travelling = false
+	log(string.format("trip to %s: %s", label, spot and tostring(spot) or "no safe ground, went back"))
+	if A.alive then notify(spot and "Arrived at " .. label or "No safe ground at " .. label .. ", so you are back") end
+	return spot ~= nil, spot
+end
+
+A.guarded = guarded
+-- How to reach a fish's water: "cave", "water", "region", or nil when no tested way leads there.
+function A.tripFor(at)
+	for _, c in CAVES do
+		if at.place == c[1] or at.pos.Y < 100 and at.zone and at.names[c[1]] then return "cave", c[1] end
+	end
+	if guarded(at.pos) then return nil end
+	local r = at.region
+	local inside = r and math.abs(at.pos.X - r.x) < r.w / 2 and math.abs(at.pos.Z - r.z) < r.d / 2
+	if at.zone then
+		if at.pos.Y < 100 then return nil end
+		return inside and math.max(at.zone.Size.X, at.zone.Size.Z) > 400 and "region" or "water"
+	end
+	-- Some islands have a low centre, so their own name counts too.
+	if inside and (at.pos.Y > 100 or at.place:sub(1, #r.name) == r.name) then return "region" end
+	return nil
+end
+
+local function rootOf(p)
+	local c = p and p.Parent and p.Character
+	local hum = c and c:FindFirstChildOfClass("Humanoid")
+	return hum and hum.Health > 0 and c:FindFirstChild("HumanoidRootPart") or nil
+end
+
+-- Far players leave your view. Loading the place they are in brings them back, so this tries the likely places first.
+local function findPlayer(p)
+	local found = rootOf(p)
+	if found then return found end
+	local spots = {}
+	local c = p.Character
+	if c then
+		table.insert(spots, c:GetPivot().Position) -- where you last saw them
+		local zone = c:FindFirstChild("zone") and c.zone.Value
+		for _, z in zone and workspace.zones.player:GetChildren() or {} do
+			if z.Name == zone.Name and z:IsA("BasePart") then table.insert(spots, z.Position) end
+		end
+	end
+	for _, r in regions do table.insert(spots, Vector3.new(r.x, 130, r.z)) end
+	for _, cave in CAVES do
+		for _, z in workspace.zones.player:GetChildren() do
+			if z.Name == cave[1] and z:IsA("BasePart") then table.insert(spots, z.Position) end
+		end
+	end
+	for x = -4000, 3200, 800 do
+		for z = -3000, 2800, 800 do table.insert(spots, Vector3.new(x, 130, z)) end
+	end
+	for _, at in spots do
+		if not A.alive or not p.Parent then break end
+		streamAround(at, 2)
+		task.wait(0.2)
+		found = rootOf(p)
+		if found then break end
+	end
+	return found
+end
+
+-- Puts you beside another player: on their ground, on their boat, or in the water with them.
+function A.toPlayer(p)
+	if A.travelling or A.searching then return false end
+	local label = p.DisplayName
+	local other = rootOf(p)
+	if not other then
+		notify("Looking for " .. label)
+		A.searching = true
+		local ok, r = pcall(findPlayer, p)
+		A.searching = false
+		if not A.alive then return false end
+		if not ok then log("player search error", r) end
+		other = ok and r or nil
+	end
+	if not other then
+		notify("Could not find " .. label)
+		return false
+	end
+	if guarded(other.Position) then
+		notify("The game guards the area " .. label .. " is in")
+		return false
+	end
+	leaveBoat(player.Character and player.Character:FindFirstChildOfClass("Humanoid"))
+	local block, char, hum = travelBlock()
+	if block then
+		notify(block)
+		return false
+	end
+	A.travelling = true
+	local root = char.PrimaryPart
+	local goHome, hadFloor = rememberPlace(root), floorUnder(root)
+	local start = goHome()
+	local boats = workspace.active:FindFirstChild("boats")
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char, workspace.zones }
+	params.RespectCanCollide, params.IgnoreWater = true, true
+	-- They move, so every look uses where they are now.
+	local function look()
+		local at = other.Position
+		for _, ring in { 4, 6, 9, 13 } do
+			for i = 0, 11 do
+				local a = i * math.pi / 6
+				local hit = workspace:Raycast(at + Vector3.new(math.cos(a) * ring, 5, math.sin(a) * ring), Vector3.new(0, -14, 0), params)
+				local deck = hit and boats and hit.Instance:IsDescendantOf(boats)
+				if hit and hit.Normal.Y > 0.8 and (deck or hit.Instance == workspace.Terrain or hit.Instance.Anchored) then
+					local spot, firm = hit.Position + Vector3.new(0, 3.4, 0), 0
+					for _, o in SIDES do
+						if workspace:Raycast(spot + o, Vector3.new(0, -5, 0), params) then firm += 1 end
+					end
+					local wall = workspace:Raycast(spot, at - spot, params)
+					local clear = not wall or (wall.Position - at).Magnitude < 4 or deck
+					if firm >= (deck and 2 or 4) and clear and not workspace:Raycast(spot, Vector3.new(0, 3, 0), params) and not guarded(spot) and not A.deadly(spot) then
+						return spot, deck and "their boat" or "ground"
+					end
+				end
+			end
+		end
+	end
+	local function wet(v)
+		local c = Vector3.new(v.X // 4, v.Y // 4, v.Z // 4) * 4
+		return workspace.Terrain:ReadVoxels(Region3.new(c, c + Vector3.new(4, 4, 4)), 4)[1][1][1] == Enum.Material.Water
+	end
+	local how
+	local ok, e = pcall(function()
+		if cfg.cast then A.controls.cast:Set(false) end
+		hum:UnequipTools()
+		streamAround(other.Position, 3)
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.Anchored = true
+		local t0 = os.clock()
+		while os.clock() - t0 < 10 and A.alive and hum.Health > 0 and rootOf(p) == other do
+			char:PivotTo(CFrame.new(other.Position + Vector3.new(0, 7, 0)) * root.CFrame.Rotation)
+			task.wait(0.4)
+			if rootOf(p) ~= other then break end
+			local at = other.Position
+			if guarded(at) then break end
+			local spot, kind = look()
+			-- The ground gets time to load before the water counts.
+			if not spot and os.clock() - t0 > 2 then
+				local side = at + Vector3.new(6, -2, 0)
+				if wet(side) and not A.deadly(side) then spot, kind = side, "water" end
+			end
+			if spot then
+				char:PivotTo(CFrame.lookAt(spot, Vector3.new(at.X, spot.Y, at.Z)))
+				root.Anchored = false
+				root.AssemblyLinearVelocity = other.AssemblyLinearVelocity
+				task.wait(1)
+				local now = rootOf(p)
+				if hum.Health > 0 and (root.Position.Y > spot.Y - 8 or now and (root.Position - now.Position).Magnitude < 40) then
+					how = kind
+					break
+				end
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.Anchored = true
+			end
+		end
+	end)
+	if not ok then log("player trip error", e) end
+	if hum.Health > 0 and not how then settle(char, root, goHome, hadFloor, start) end
+	root.Anchored = false
+	A.travelling = false
+	log(string.format("trip to a player: %s", how or "no safe spot, went back"))
+	if A.alive then notify(how and "Arrived at " .. label or "No safe spot beside " .. label .. ", so you are back") end
+	return how ~= nil, how
+end
+
+-- Treasure maps you carry: { id, x, y, z, repaired }. The game puts a chest down only for a repaired map.
+function A.maps()
+	local data = require(RS.client.legacyControllers.DataController)
+	local list = {}
+	for _, bag in { player.Backpack, player.Character } do
+		for _, tool in bag:GetChildren() do
+			if tool.Name == "Treasure Map" and tool:FindFirstChild("link") then
+				local item, id = data.getItemFromLink(tool)
+				local sub = item and item.sub
+				if sub and sub.x then table.insert(list, { id = id, x = sub.x, y = sub.y, z = sub.z, repaired = sub.Repaired == true }) end
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.repaired ~= b.repaired then return a.repaired end
+		return a.id < b.id
+	end)
+	return list
+end
+
+local JACK = "Jack Marrow"
+function A.toJack()
+	return A.toPoint(Vector3.new(-2827, 214, 1521), JACK, function()
+		local jack = workspace.world.npcs:FindFirstChild(JACK)
+		return jack and jack:GetPivot().Position
+	end)
+end
+
+function A.pickMap(id)
+	for _, m in A.maps() do
+		if m.id == id and m.repaired then return A.toPoint(Vector3.new(m.x, m.y, m.z), "your treasure chest") end
+	end
+	return A.toJack()
+end
+
+local worthGui, worthLabel, sellButton
+local nextWorth, sureUntil = 0, 0
+local function hideWorth()
+	if worthGui then worthGui:Destroy() end
+	worthGui, worthLabel, sellButton, A.mintLabel = nil, nil, nil, nil
+end
+
+-- Sits left of the game's own Peppermint count. Where the game hides that count, it sits above the inventory worth.
+local function placeMints(zone, edge, y)
+	local count, label = zone:FindFirstChild("Peppermints"), A.mintLabel
+	if not count or not cfg.mintWorth then
+		if label then label.Visible = false end
+		return
+	end
+	if not label then
+		label = count:Clone()
+		for _, c in label:GetChildren() do
+			if not c:IsA("UIStroke") and not c:IsA("UIGradient") then c:Destroy() end
+		end
+		label.AnchorPoint = Vector2.new(1, 0)
+		label.Parent = worthGui
+		A.mintLabel = label
+	end
+	local n = A.mints or 0
+	-- The unit stands in the game's count beside it. The full text would cover the hotbar.
+	label.Text = "Inventory ~" .. commas(n) .. (count.Visible and "" or " Peppermints")
+	local at, size = count.AbsolutePosition - worthGui.AbsolutePosition, count.AbsoluteSize
+	label.Size = UDim2.fromOffset(size.X, size.Y)
+	if count.Visible then
+		label.Position = UDim2.fromOffset(at.X + size.X - count.TextBounds.X - size.Y * 0.6, at.Y)
+	else
+		label.Position = UDim2.fromOffset(edge, y - size.Y)
+	end
+	label.Visible = count.Visible or n > 0
+end
+
+-- The first press shows the amount, a second press within 4 seconds sells.
+local function pressSell()
+	if A.selling or A.travelling then return end
+	if os.clock() < sureUntil then
+		sureUntil = 0
+		task.spawn(A.sellAll)
+	else
+		sureUntil = os.clock() + 4
+	end
+	nextWorth = 0
+end
+A.pressSell = pressSell
+
+local function showWorth()
+	local hud = player.PlayerGui:FindFirstChild("hud")
+	local zone = hud and hud:FindFirstChild("safezone")
+	local coins = zone and zone:FindFirstChild("coins")
+	if not (cfg.worth or cfg.sellButton or cfg.mintWorth) or not coins then return hideWorth() end
+	if not worthLabel then
+		worthGui = Instance.new("ScreenGui")
+		worthGui.Name = "FischWorth"
+		worthGui.IgnoreGuiInset = true
+		worthGui.ResetOnSpawn = false
+		worthLabel = coins:Clone()
+		for _, c in worthLabel:GetChildren() do
+			if not c:IsA("UIStroke") then c:Destroy() end
+		end
+		worthLabel.AnchorPoint = Vector2.new(1, 0)
+		worthLabel.Parent = worthGui
+		sellButton = Instance.new("TextButton")
+		sellButton.AutoButtonColor, sellButton.AnchorPoint = false, Vector2.new(1, 0.5)
+		sellButton.BackgroundColor3, sellButton.BackgroundTransparency, sellButton.BorderSizePixel = Color3.new(0, 0, 0), 0.45, 0
+		sellButton.FontFace, sellButton.TextColor3 = coins.FontFace, coins.TextColor3
+		local round, edge = Instance.new("UICorner"), Instance.new("UIStroke")
+		round.CornerRadius = UDim.new(0, 8)
+		round.Parent = sellButton
+		edge.ApplyStrokeMode, edge.Color, edge.Transparency = Enum.ApplyStrokeMode.Border, coins.TextColor3, 0.6
+		edge.Parent = sellButton
+		sellButton.Parent = worthGui
+		A.sellButton = sellButton
+		worthGui.Parent = gethui()
+		nextWorth = 0
+	end
+	if os.clock() >= nextWorth then
+		nextWorth = os.clock() + 0.5
+		worthLabel.Text = "Inventory " .. commas((inventoryWorth())) .. " C$"
+		A.mints = cfg.mintWorth and A.mintWorth() or 0
+	end
+	local sure = os.clock() < sureUntil
+	sellButton.Text = A.selling and "Selling" or sure and "Sell " .. commas((inventoryWorth(true))) .. " C$?" or "Sell all"
+	sellButton.BackgroundColor3 = sure and Color3.fromRGB(150, 60, 35) or Color3.new(0, 0, 0)
+	-- The money text is right aligned, so its left end moves with the amount.
+	local at, size = coins.AbsolutePosition - worthGui.AbsolutePosition, coins.AbsoluteSize
+	worthLabel.Size = UDim2.fromOffset(size.X, size.Y)
+	local edge = at.X + size.X - coins.TextBounds.X - size.Y * 0.6
+	worthLabel.Position = UDim2.fromOffset(edge, at.Y)
+	placeMints(zone, edge, at.Y)
+	worthLabel.Visible, sellButton.Visible = cfg.worth, cfg.sellButton
+	if cfg.worth then edge -= worthLabel.TextBounds.X + size.Y * 0.4 end
+	sellButton.TextSize = math.round(size.Y * 0.55)
+	sellButton.Size = UDim2.fromOffset(sellButton.TextBounds.X + size.Y * 0.5, size.Y * 0.8)
+	sellButton.Position = UDim2.fromOffset(edge, at.Y + size.Y / 2)
+	worthGui.Enabled = hud.Enabled and zone.Visible and coins.Visible
+end
+
+---------------------------------------------------------------- menu
+
+local ui = UI.new({ title = "Fisch Auto", key = cfg.key, size = cfg.size })
+A.ui, A.controls = ui, {}
+notify = function(s) ui:Notify(s, 3) end
+
+-- Binds a control to a cfg key and saves on change.
+local function bind(key, extra)
+	return function(v)
+		cfg[key] = v
+		save()
+		if extra then extra(v) end
+	end
+end
+
+local fishing = ui:Tab("Fishing")
+local auto = fishing:Section("Automation")
+A.controls.cast = auto:Toggle({ name = "Auto cast", desc = "Recasts while you hold a rod and stand still", value = cfg.cast, callback = bind("cast") })
+A.controls.shake = auto:Toggle({ name = "Auto shake", desc = "Clicks the shake popups after a cast", value = cfg.shake, callback = bind("shake") })
+A.controls.reel = auto:Toggle({ name = "Auto reel", desc = "Holds the bar on the fish", value = cfg.reel, callback = bind("reel") })
+A.controls.pull = auto:Toggle({ name = "Auto pull", desc = "Clicks the buttons after you harpoon a fish", value = cfg.pull, callback = bind("pull") })
+
+-- Roblox calls you idle after 2 minutes without input and kicks you at 20. Fisch tags you [AFK] when the window loses focus.
+function A.buildIdle()
+	local UIS, afk = game:GetService("UserInputService"), RS.events:WaitForChild("afk")
+	local last, wait_ = os.clock(), math.random(55, 95)
+	A.idle = { presses = 0, refused = 0, idled = 0, tags = 0 }
+
+	-- F15 does nothing in the game, but it counts as input. The executor loses the right to send keys for seconds at a time,
+	-- so a refused press leaves the clock alone and the loop tries again a second later.
+	local function send(down, tries)
+		for _ = 1, tries do
+			wake()
+			if pcall(VIM.SendKeyEvent, VIM, down, Enum.KeyCode.F15, false, game) then return true end
+			A.idle.refused += 1
+			task.wait(0.1)
+		end
+		return false
+	end
+	local pressing = false
+	local function press()
+		if pressing then return end
+		pressing = true
+		if send(true, 5) then
+			A.idle.presses += 1
+			last, wait_ = os.clock(), math.random(55, 95)
+			task.wait(0.05 + math.random() * 0.08)
+			send(false, 300)
+		end
+		pressing = false
+	end
+	A.idle.press = press
+	local function here()
+		A.idle.tags += 1
+		afk:FireServer(false)
+	end
+	local function touched() last = os.clock() end
+
+	table.insert(conns, UIS.InputBegan:Connect(touched))
+	table.insert(conns, UIS.InputChanged:Connect(touched))
+	table.insert(conns, player.Idled:Connect(function()
+		A.idle.idled += 1
+		if cfg.antiAfk then
+			last = -math.huge
+			press()
+		end
+	end))
+	-- The game reports you away first, this answers after it.
+	table.insert(conns, UIS.WindowFocusReleased:Connect(function()
+		task.wait(0.4 + math.random() * 0.4)
+		if A.alive and cfg.antiAfk then here() end
+	end))
+	task.spawn(function()
+		while A.alive do
+			if cfg.antiAfk and os.clock() - last > wait_ then press() end
+			task.wait(1)
+		end
+	end)
+
+	A.controls.antiAfk = auto:Toggle({ name = "Anti AFK", desc = "Stops the idle kick and the AFK tag", value = cfg.antiAfk, callback = bind("antiAfk", function(v)
+		if v and isrbxactive and not isrbxactive() then here() end
+	end) })
+	if cfg.antiAfk and isrbxactive and not isrbxactive() then here() end
+end
+A.buildIdle()
+
+local human = fishing:Section("Natural play")
+A.controls.natural = human:Toggle({ name = "Play like a person", desc = "Varies casts, catches and timing", value = cfg.natural, callback = bind("natural") })
+local function percent(v) return string.format("%d%%", v) end
+A.controls.perfectCatch = human:Slider({ name = "Perfect catches", desc = "How many catches stay perfect", min = 0, max = 100, step = 5, value = cfg.perfectCatch, format = percent, callback = bind("perfectCatch") })
+A.controls.perfectCast = human:Slider({ name = "Perfect casts", desc = "How many casts hit the green", min = 0, max = 100, step = 5, value = cfg.perfectCast, format = percent, callback = bind("perfectCast") })
+A.controls.record = human:Info({ name = "Perfect catches so far", value = "" })
+task.spawn(function()
+	while A.alive do
+		local ok, text = pcall(function()
+			local st = workspace.PlayerStats[player.Name].T[player.Name].Stats
+			local all, good = st.tracker_fishcaught.Value, st.tracker_perfectcatches.Value
+			return string.format("%s of %s, %.0f%%", commas(good), commas(all), all > 0 and good / all * 100 or 0)
+		end)
+		if ok then A.controls.record:Set(text) end
+		task.wait(3)
+	end
+end)
+
+local pace = fishing:Section("Speed")
+A.controls.castDelay = pace:Slider({
+	name = "Cast delay", desc = "Wait before the next cast", min = 0, max = 5, step = 0.5, value = cfg.castDelay,
+	format = function(v) return string.format("%gs", v) end,
+	callback = bind("castDelay"),
+})
+A.controls.speed = pace:Slider({
+	name = "Reel speed", desc = "How fast the reel runs. 1x is normal", min = 1, max = 3, step = 0.25, value = cfg.speed,
+	format = function(v) return string.format("%gx", v) end,
+	callback = bind("speed", function(v)
+		if A.reel then
+			A.current.speed = v
+			setSpeed(v)
+		end
+	end),
+})
+A.controls.shakeRate = pace:Slider({
+	name = "Shake clicks", desc = "Clicks per second. Max is the game's own limit", min = 1, max = 4, step = 0.5, value = cfg.shakeRate,
+	format = function(v) return v >= 4 and "Max" or string.format("%g/s", v) end,
+	callback = bind("shakeRate"),
+})
+A.controls.pullRate = pace:Slider({
+	name = "Pull clicks", desc = "Harpoon clicks per second", min = 2, max = 10, step = 1, value = cfg.pullRate,
+	format = function(v) return string.format("%g/s", v) end,
+	callback = bind("pullRate"),
+})
+
+local radar = ui:Tab("Radar"):Section("Fish zones")
+A.controls.zones = radar:Toggle({ name = "Show fish zones", desc = "Marks where each fish is common, no radar needed", value = cfg.zones, callback = bind("zones", function(v)
+	if v then showZones() else hideZones() end
+end) })
+A.controls.zoneRange = radar:Slider({
+	name = "View distance", desc = "How far away zones stay visible", min = 100, max = 1500, step = 50, value = cfg.zoneRange,
+	format = function(v) return string.format("%d studs", v) end,
+	callback = bind("zoneRange", function() if cfg.zones then showZones() end end),
+})
+
+local finder = ui:Tab("Fish finder")
+local find = finder:Section("Look for a fish")
+local typed, chosen = cfg.fish, FishLib[cfg.fish] and cfg.fish or nil
+local nextFind = 0
+local function choose(name)
+	if name ~= chosen then
+		chosen = name
+		cfg.fish = name or ""
+		save()
+	end
+	nextFind = 0
+end
+A.controls.fishBox = find:Input({ placeholder = "Type a fish name", value = cfg.fish, callback = function(s)
+	typed = s
+	choose(matches(s, swimming())[1])
+end })
+A.controls.fishCard = find:Card({})
+A.controls.fishMark = find:Toggle({ name = "Highlight it", desc = "Marks every one near you with its distance", value = cfg.fishMark, callback = bind("fishMark", function() nextFind = 0 end) })
+local gunSection = finder:Section("Harpoon")
+A.controls.hunt = gunSection:Toggle({ name = "Auto harpoon", desc = "Harpoons the best fish around the spot where you turn this on", value = false, callback = function(v) A.hunt(v) end })
+A.controls.huntFor = gunSection:Choice({ name = "Go for", desc = "Mints takes the Fischmas fish worth the most Peppermints", options = { "XP", "Mints" }, value = cfg.huntFor, callback = bind("huntFor") })
+A.controls.huntRange = gunSection:Slider({
+	name = "Stay within", desc = "How far from your start auto harpoon goes", min = 50, max = 1000, step = 25, value = cfg.huntRange,
+	format = function(v) return string.format("%d studs", v) end,
+	callback = bind("huntRange"),
+})
+A.controls.huntWalls = gunSection:Toggle({ name = "Go through walls", desc = "Also takes fish behind walls. Off keeps you on your side", value = cfg.huntWalls, callback = bind("huntWalls", function()
+	local h = A.hunting
+	if not h then return end
+	for uid in h.wallSkip do h.skip[uid] = nil end
+	table.clear(h.wallSkip)
+	h.walled = nil
+end) })
+A.controls.bestXp = gunSection:Toggle({ name = "Mark the best XP fish", desc = "Blue arrow on the fish near you that gives the most XP", value = cfg.bestXp, callback = bind("bestXp", function() nextFind = 0 end) })
+A.controls.best = gunSection:Toggle({ name = "Mark the best fish", desc = "Green arrow on the fish near you that sells for the most", value = cfg.best, callback = bind("best", function() nextFind = 0 end) })
+A.controls.fishPicks = finder:Section("Matches and fish near you"):Picks({ max = 12, empty = "No fish swimming near you", callback = function(name)
+	typed = name
+	A.controls.fishBox:Set(name)
+	choose(name)
+end })
+
+local function place(f) return f.From and f.From ~= "None" and ", " .. f.From or "" end
+local function updateFinder(by)
+	local f = chosen and FishLib[chosen]
+	if f then
+		local e = by[chosen]
+		local r = Rarities[f.Rarity]
+		A.controls.fishCard:Set({
+			image = type(f.Icon) == "string" and f.Icon or "", title = chosen, color = r and r.Color,
+			line1 = f.Rarity .. place(f), line2 = f.Hint and tostring(f.Hint) or "",
+			right = e and string.format("%d near you", #e.list) or "None near you",
+		})
+	elseif plain(typed) == "" then
+		A.controls.fishCard:Set({ title = "No fish picked", line1 = "Type a name, or click a fish below", line2 = "The game loads fish about 300 studs around you" })
+	else
+		A.controls.fishCard:Set({ title = "No fish with that name", line1 = "Check the spelling, or clear the box to see what swims near you" })
+	end
+
+	-- Matches for the text first. With an empty box or a full name, everything near you.
+	local names, seen = {}, {}
+	local function add(n)
+		if not seen[n] and #names < 12 then
+			seen[n] = true
+			table.insert(names, n)
+		end
+	end
+	if chosen then add(chosen) end
+	if plain(typed) ~= "" and typed ~= chosen then
+		for _, n in matches(typed, by) do add(n) end
+	else
+		local near = {}
+		for n in by do table.insert(near, n) end
+		table.sort(near, function(a, b)
+			local x, y = FishLib[a] and Rarities[FishLib[a].Rarity], FishLib[b] and Rarities[FishLib[b].Rarity]
+			local ox, oy = x and x.Order or 0, y and y.Order or 0
+			if ox ~= oy then return ox > oy end
+			return a < b
+		end)
+		for _, n in near do add(n) end
+	end
+	local rows = {}
+	for i, n in names do
+		local e, lib = by[n], FishLib[n]
+		local r = lib and Rarities[lib.Rarity]
+		rows[i] = { value = n, left = n, right = e and string.format("%d near, %d studs", #e.list, e.near) or "Not near you", color = r and r.Color, on = n == chosen }
+	end
+	A.controls.fishPicks:Set(rows)
+end
+
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	wake()
+	if os.clock() < nextFind then return end
+	nextFind = os.clock() + 0.2
+	local shown = ui.window.Visible and ui.current == finder
+	local mark = cfg.fishMark and chosen
+	local arrows = cfg.best or cfg.bestXp
+	if not arrows and (tops.money.best or tops.xp.best) then showBest({}) end
+	if not shown and not mark and not arrows then
+		if next(marks) then showMarks(nil, {}) end
+		if next(solids) then syncSolids() end
+		return
+	end
+	local by = swimming()
+	showBest(by)
+	showMarks(mark or nil, by)
+	syncSolids()
+	if shown then updateFinder(by) end
+end))
+
+do
+	local tab = ui:Tab("Bestiary")
+	local top = tab:Section("This area")
+	A.controls.area = top:Toggle({ name = "Complete this area", desc = "Harpoons and fishes until nothing is missing. Face the water first", value = false, callback = function(v) A.hunt(v, true) end })
+	local found = top:Info({ name = "Found", value = "" })
+	local pick, refresh, fresh
+	local typed, hits = "", {}
+	local where = tab:Section("Where to fish it, click the card to clear")
+	local showPick, box
+	-- Typing shows the best match at once and lists the others below.
+	box = where:Input({ placeholder = "Type any fish name", value = "", callback = function(text)
+		typed, hits = text, matches(text, swimming())
+		pick = hits[1]
+		fresh = pick ~= nil and not A.caught(pick)
+		showPick()
+		refresh()
+	end })
+	A.controls.anyFish = box
+	local card = where:Card({ callback = function() A.pickFish(nil) end })
+	local go = where:Action({ text = "Go there", callback = function()
+		if pick then task.spawn(A.goFish, pick) end
+	end })
+	A.controls.go = go
+	local listSection = tab:Section("Still missing, click one")
+	local list = listSection:Picks({ max = 24, empty = "Nothing to show", callback = function(name)
+		A.pickFish(name ~= pick and name or nil)
+	end })
+	A.controls.where = card
+	function showPick()
+		if pick and fresh and A.caught(pick) then
+			notify("Caught " .. pick)
+			pick, fresh, typed = nil, nil, ""
+			box:Set("")
+		end
+		local f, at = FishLib[pick], pick and A.whereTo(pick)
+		A.pointAt(at, pick)
+		A.whereNow = at
+		go:Set(at ~= nil and at.trip ~= nil and not at.here)
+		if at and at.pos then A.controls.map:Mark(at.pos.X, at.pos.Z) elseif A.controls.map then A.controls.map:Mark() end
+		if not at and plain(typed) ~= "" then return card:Set({ title = "No fish with that name", line1 = "Check the spelling" }) end
+		if not at then return card:Set({ title = "Type or click a fish", line1 = "Shows where it bites, with an arrow", line2 = "and a pin on the Map tab" }) end
+		local r, root = Rarities[f.Rarity], player.Character and player.Character.PrimaryPart
+		card:Set({ image = f.Icon, title = pick, color = r and r.Color, line1 = at.text, line2 = at.best,
+			right = at.here and "Here" or at.pos and root and commas(math.floor((at.pos - root.Position).Magnitude)) .. " studs" or "" })
+	end
+	function A.pickFish(name)
+		pick, fresh, typed = name, name ~= nil and not A.caught(name), ""
+		box:Set(name or "")
+		showPick()
+		refresh()
+	end
+	A.controls.missing = list
+	local nextLook = 0
+	table.insert(conns, RunService.Heartbeat:Connect(function()
+		wake()
+		if os.clock() < nextLook then return end
+		nextLook = os.clock() + 0.5
+		if pick or ui.current == tab then showPick() end
+		refresh()
+	end))
+	function refresh()
+		if not ui.window.Visible or ui.current ~= tab then return end
+		local matching = plain(typed) ~= ""
+		local title = matching and "Matches, click one" or "Still missing, click one"
+		if listSection.head.Text ~= title then listSection.head.Text = title end
+		if matching then
+			local rows = {}
+			for i = 1, math.min(#hits, 24) do
+				local f = FishLib[hits[i]]
+				local r = f and Rarities[f.Rarity]
+				rows[i] = { value = hits[i], left = hits[i], right = A.caught(hits[i]) and "Caught" or f and f.Rarity or "", color = r and r.Color, on = hits[i] == pick }
+			end
+			list:Set(rows)
+		end
+		local area = A.hunting and A.hunting.area or A.areaHere()
+		if not area then
+			found:Set("No bestiary here")
+			if not matching then list:Set({}) end
+			return
+		end
+		local set, left, all = A.missing(area)
+		found:Set(string.format("%s, %d of %d", area, all - left, all))
+		if matching then return end
+		local by, rows, bites = swimming(), {}, A.bites(area)
+		for name in set do
+			local f, e = FishLib[name], by[name]
+			local r = f and Rarities[f.Rarity]
+			local why = A.whyNot(name, bites, by)
+			table.insert(rows, { value = name, left = name, right = e and string.format("%d swimming", #e.list) or why or f and f.Rarity or "", color = r and r.Color, on = name == pick, order = (e and 0 or why and 200 or 100) + (r and r.Order or 0) })
+		end
+		table.sort(rows, function(a, b)
+			if a.order ~= b.order then return a.order < b.order end
+			return a.left < b.left
+		end)
+		list:Set(rows)
+	end
+end
+
+local mapTab = ui:Tab("Map")
+A.controls.map = mapTab:Section("First Sea"):Map({
+	regions = regions,
+	callback = function(r) task.spawn(A.travel, r) end,
+	spot = function(r, x, z) task.spawn(A.travel, r, x, z) end,
+	draw = function(...)
+		local ok, e = pcall(drawMap, ...)
+		if not ok then log("map error", e) end
+	end,
+})
+A.controls.maps = mapTab:Section("Treasure maps, Jack Marrow repairs them"):Picks({ max = 8, empty = "None", callback = function(id) task.spawn(A.pickMap, id) end })
+task.spawn(function()
+	while A.alive do
+		if ui.current == mapTab then
+			local ok, maps = pcall(A.maps)
+			local rows = { { value = JACK, left = JACK, right = "Go there" } }
+			for i, m in ok and maps or {} do
+				table.insert(rows, { value = m.id, left = "Map " .. i, right = m.repaired and "Go to the chest" or "Needs repair" })
+			end
+			A.controls.maps:Set(rows)
+		end
+		task.wait(1)
+	end
+end)
+-- Draws the way through the Depths maze. It only looks at the walls, you do the swimming.
+function A.buildMaze()
+	local ZONE, GOAL, REACH = "The Depths - Maze", Vector3.new(1683.6, -896.8, 1440.5), 6
+	local LO, HI = Vector3.new(1080, -1250, 670), Vector3.new(1830, -825, 1660)
+	local STEPS = { Vector3.xAxis, -Vector3.xAxis, Vector3.yAxis, -Vector3.yAxis, Vector3.zAxis, -Vector3.zAxis }
+	local M = { path = nil, lines = {} }
+	A.maze = M
+
+	local function walls()
+		local map = workspace.world.map:FindFirstChild("The Depths")
+		local maze = map and map:FindFirstChild("Maze")
+		return maze and maze:FindFirstChild("VerticalMovingWalls")
+	end
+
+	local function eyes(skipWalls)
+		local skip = { workspace:FindFirstChild("Pets") }
+		for _, p in Players:GetPlayers() do table.insert(skip, p.Character) end
+		if skipWalls then table.insert(skip, walls()) end
+		local rp = RaycastParams.new()
+		rp.FilterDescendantsInstances = skip
+		rp.RespectCanCollide, rp.IgnoreWater = true, true
+		return rp
+	end
+
+	-- A* over a grid that starts at you. wide = how much room the way needs on each side.
+	function M.solve(start, wide, skipWalls)
+		local rp = eyes(skipWalls)
+		local cost, from, done, heap = { [Vector3.zero] = 0 }, {}, {}, { { 0, Vector3.zero } }
+		local function push(f, k)
+			local i = #heap + 1
+			heap[i] = { f, k }
+			while i > 1 and heap[i // 2][1] > heap[i][1] do
+				heap[i // 2], heap[i] = heap[i], heap[i // 2]
+				i //= 2
+			end
+		end
+		local function pop()
+			local top, n = heap[1], #heap
+			heap[1], heap[n] = heap[n], nil
+			n -= 1
+			local i = 1
+			while true do
+				local a, m = i * 2, i
+				if a <= n and heap[a][1] < heap[m][1] then m = a end
+				if a < n and heap[a + 1][1] < heap[m][1] then m = a + 1 end
+				if m == i then return top[2] end
+				heap[m], heap[i] = heap[i], heap[m]
+				i = m
+			end
+		end
+		local slice, last = os.clock(), nil
+		while #heap > 0 and A.alive do
+			local k = pop()
+			if done[k] then continue end
+			done[k] = true
+			if (start + k * REACH - GOAL).Magnitude < REACH * 1.2 then last = k break end
+			for _, v in STEPS do
+				local q = k + v
+				local at, c = start + q * REACH, cost[k] + 1
+				if done[q] or at:Max(LO) ~= at or at:Min(HI) ~= at or cost[q] and cost[q] <= c then continue end
+				if workspace:Spherecast(at - v * REACH, wide, v * REACH, rp) then continue end
+				cost[q], from[q] = c, k
+				push(c + (at - GOAL).Magnitude / REACH, q)
+			end
+			if os.clock() - slice > 0.004 then
+				task.wait()
+				slice = os.clock()
+			end
+		end
+		if not last then return nil end
+		local cells = {}
+		while last do
+			table.insert(cells, 1, start + last * REACH)
+			last = from[last]
+		end
+		local path, i = { cells[1] }, 1
+		while i < #cells do
+			local j = math.min(#cells, i + 40)
+			while j > i + 1 and workspace:Spherecast(cells[i], wide, cells[j] - cells[i], rp) do j -= 1 end
+			table.insert(path, cells[j])
+			i = j
+		end
+		return path
+	end
+
+	-- Closed walls count first. With no way left it waits at a wall that opens again.
+	function M.find(start)
+		for _, skip in { false, true } do
+			for _, wide in { 2.4, 1.6 } do
+				local p = M.solve(start, wide, skip)
+				if p then return p, skip end
+			end
+		end
+		return nil
+	end
+
+	local function clear()
+		for _, l in M.lines do l:Destroy() end
+		table.clear(M.lines)
+	end
+
+	local function draw(points)
+		wake()
+		if not M.host then
+			M.host = Instance.new("Folder")
+			M.host.Name = "FischMaze"
+			M.host.Parent = gethui()
+		end
+		for i = #points, #M.lines + 1 do
+			if M.lines[i] then
+				M.lines[i]:Destroy()
+				M.lines[i] = nil
+			end
+		end
+		for i = 1, #points - 1 do
+			local a, b = points[i], points[i + 1]
+			local l = M.lines[i]
+			if not l then
+				l = Instance.new("CylinderHandleAdornment")
+				l.Adornee, l.AlwaysOnTop, l.ZIndex = workspace.Terrain, true, 1
+				l.Parent = M.host
+				M.lines[i] = l
+			end
+			local len = (b - a).Magnitude
+			l.Height, l.Radius = len, i == 1 and 0.45 or 0.35
+			if len > 0.1 then l.CFrame = CFrame.lookAt((a + b) / 2, b) end
+			l.Color3 = i == 1 and Color3.fromRGB(255, 214, 90) or Color3.fromRGB(90, 220, 200)
+			l.Transparency = i == 1 and 0 or i < 4 and 0.25 or 0.7
+		end
+	end
+
+	-- Closest spot on the path, so passed turns drop off.
+	local function onPath(p)
+		local best, leg, spot = math.huge, 1, nil
+		for i = 1, #M.path - 1 do
+			local a, d = M.path[i], M.path[i + 1] - M.path[i]
+			local at = a + d * math.clamp((p - a):Dot(d) / math.max(d:Dot(d), 1e-3), 0, 1)
+			if (at - p).Magnitude < best then best, leg, spot = (at - p).Magnitude, i, at end
+		end
+		return best, leg, spot
+	end
+
+	local function sight()
+		local s = ""
+		local w = walls()
+		for _, d in w and w:GetChildren() or {} do
+			s ..= string.format("%d,%d,%d;", d.Position.X, (d.Position.Y + 965) // 1 > 0 and 1 or 0, d.Position.Z)
+		end
+		return s
+	end
+
+	task.spawn(function()
+		local seen, solvedAt = nil, 0
+		while A.alive do
+			local ok, e = pcall(function()
+				local char = player.Character
+				local root, zone = char and char.PrimaryPart, char and char:FindFirstChild("zone")
+				local inside = root and zone and zone.Value and zone.Value.Name == ZONE
+				if not cfg.maze or not inside or (root.Position - GOAL).Magnitude < 25 then
+					M.path, seen = nil, nil
+					if #M.lines > 0 then clear() end
+					return
+				end
+				local now, off = sight(), M.path and onPath(root.Position) or math.huge
+				if os.clock() - solvedAt > (M.path and 1.5 or 4) and (not M.path or now ~= seen or off > 20) then
+					M.path, M.waits = M.find(root.Position)
+					seen, solvedAt = now, os.clock()
+					if not M.path then clear() end
+				end
+				if not M.path then return end
+				local _, leg, spot = onPath(root.Position)
+				local points = { root.Position }
+				if (spot - root.Position).Magnitude > 6 then table.insert(points, spot) end
+				for i = leg + 1, #M.path do table.insert(points, M.path[i]) end
+				draw(points)
+			end)
+			if not ok and M.err ~= tostring(e) then
+				M.err = tostring(e)
+				log("maze error", e)
+			end
+			task.wait(cfg.maze and M.path and 0.05 or 0.5)
+		end
+		clear()
+		if M.host then M.host:Destroy() end
+	end)
+
+	A.controls.maze = mapTab:Section("Depths maze"):Toggle({
+		name = "Show the way", desc = "Draws a line to the Rod Of The Depths while you are in the maze", value = cfg.maze, callback = bind("maze"),
+	})
+end
+A.buildMaze()
+
+A.controls.caves = mapTab:Section("Hidden places, click one to go there"):Picks({ max = #CAVES, empty = "None", callback = function(name) task.spawn(A.cave, name) end })
+do
+	local rows = {}
+	for i, c in CAVES do rows[i] = { value = c[1], left = c[1], right = c[2] } end
+	A.controls.caves:Set(rows)
+end
+
+do
+	local tab = ui:Tab("Player")
+	local move = tab:Section("Movement")
+	A.controls.jump = move:Toggle({ name = "Infinite jump", desc = "Press Space in the air to jump again", value = cfg.jump, callback = bind("jump") })
+	A.controls.clickTp = move:Toggle({ name = "Click teleport", desc = "Hold Ctrl and click a spot to go there", value = cfg.clickTp, callback = bind("clickTp") })
+	ui.onWorld = clickTo
+	A.controls.players = tab:Section("Players here, click one to go there"):Picks({ max = 24, empty = "Nobody else is here", callback = function(id)
+		local p = Players:GetPlayerByUserId(id)
+		if p then task.spawn(A.toPlayer, p) end
+	end })
+	task.spawn(function()
+		while A.alive do
+			if ui.current == tab then
+				local mine, rows = rootOf(player), {}
+				for _, p in Players:GetPlayers() do
+					if p ~= player then
+						local r = rootOf(p)
+						local gap = r and mine and (r.Position - mine.Position).Magnitude
+						table.insert(rows, { value = p.UserId, left = p.DisplayName, right = gap and commas(gap) .. " studs" or "Far away", gap = gap or math.huge })
+					end
+				end
+				table.sort(rows, function(a, b) return a.gap < b.gap end)
+				A.controls.players:Set(rows)
+			end
+			task.wait(1)
+		end
+	end)
+	local glide = tab:Section("Gliding")
+	A.controls.glide = glide:Toggle({ name = "Fast glide", desc = "Speeds up any glider you hold in the air", value = cfg.glide, callback = bind("glide") })
+	A.controls.glideSpeed = glide:Slider({
+		name = "Glide speed", desc = "Times your glider's normal speed", min = 1.5, max = 5, step = 0.5, value = cfg.glideSpeed,
+		format = function(v) return string.format("%gx", v) end,
+		callback = bind("glideSpeed"),
+	})
+	local swim = tab:Section("Swimming")
+	A.controls.swim = swim:Toggle({ name = "Fast swim", desc = "Speeds you up in water only", value = cfg.swim, callback = bind("swim") })
+	A.controls.swimSpeed = swim:Slider({
+		name = "Swim speed", desc = "Times your normal swim speed", min = 1.5, max = 5, step = 0.5, value = cfg.swimSpeed,
+		format = function(v) return string.format("%gx", v) end,
+		callback = bind("swimSpeed"),
+	})
+	A.controls.air = swim:Toggle({ name = "Endless air", desc = "Refills your air underwater before it runs out", value = cfg.air, callback = bind("air") })
+	A.controls.noFreeze = swim:Toggle({ name = "No freezing water", desc = "Icy water at the North Pole does not hurt you", value = cfg.noFreeze, callback = bind("noFreeze", A.thaw) })
+end
+
+---------------------------------------------------------------- rod looks
+
+-- Only this screen changes. The server keeps your real rod, its model and its stats.
+-- A function, because the main script is near Lua's limit of 200 locals.
+function A.buildLooks()
+	local Assets = require(RS.shared.utils.assets)
+	local Skins = require(RS.shared.modules.RodSkins).Skins
+	local RodLib = require(RS.shared.modules.library.rods)
+	local reels = RS.resources.replicated.fishing.customreels
+	local worn, seen, loaded = {}, {}, {}
+
+	-- Extra pieces a look hangs on your body, like the Tiger's Maw sword and tiger.
+	local function piecesOf(e)
+		local p = type(e) == "table" and (type(e.RodPatches) == "table" and e.RodPatches.FishingPassives or e.FishingPassives)
+		local w = type(p) == "table" and p.Generic_WeldAccessory
+		return type(w) == "table" and type(w.Models) == "table" and w.Models or nil
+	end
+
+	local all = {}
+	local function info(key)
+		local kind, name = key:match("^(%a+)/(.+)$")
+		local e = kind == "skin" and Skins[name] or kind == "rod" and RodLib[name]
+		if type(e) ~= "table" then return nil end
+		local r = Rarities[e.Rarity]
+		local base = kind == "skin" and RodLib[e.TargetRod]
+		return {
+			kind = kind, name = name, title = e.DisplayText or name, icon = type(e.Icon) == "string" and e.Icon or "",
+			color = r and r.Color or typeof(e.Color) == "Color3" and e.Color or nil,
+			about = kind == "skin" and "Skin for " .. tostring(e.TargetRod) or "Rod", rarity = kind == "skin" and tostring(e.Rarity or "Skin") or "Rod",
+			reel = type(e.RodPatches) == "table" and e.RodPatches.ReelGuiName or e.ReelGuiName or type(base) == "table" and base.ReelGuiName or nil,
+			pieces = piecesOf(e) or piecesOf(base),
+		}
+	end
+	A.lookInfo = info
+	for prefix, lib in { ["skin/"] = Skins, ["rod/"] = RodLib } do
+		for name in lib do
+			local d = type(name) == "string" and info(prefix .. name)
+			if d and (d.kind == "skin" or d.icon ~= "") then table.insert(all, { key = prefix .. name, name = plain(d.title), more = plain(d.about), info = d }) end
+		end
+	end
+	local function search(query)
+		local q, out = plain(query), {}
+		if q == "" then return out end
+		for _, e in all do
+			local at = e.name:find(q, 1, true)
+			local score = e.name == q and 0 or at == 1 and 1 or at and 2 or e.more:find(q, 1, true) and 3
+			if score then table.insert(out, { e, score }) end
+		end
+		table.sort(out, function(a, b)
+			if a[2] ~= b[2] then return a[2] < b[2] end
+			return a[1].key < b[1].key
+		end)
+		return out
+	end
+	A.findLook = search
+
+	-- The game streams a model on request, the same way its shop does. It drops old ones, so this keeps a copy.
+	local function fetch(key)
+		local d = info(key)
+		if not d then return nil end
+		local ok, box = pcall(Assets.getAsync, d.kind, d.name, 8)
+		if not ok or typeof(box) ~= "Instance" then return nil end
+		local model = box:FindFirstChild(d.kind == "skin" and "Skin" or d.name) or box:FindFirstChildWhichIsA("Model") or box
+		if not model:IsA("Model") or not model.PrimaryPart then return nil end
+		local out, left, mode = { model = model:Clone(), pieces = {} }, 0, nil
+		for _, m in d.pieces or {} do
+			-- Rods with modes have one set per mode, so take the first.
+			mode = mode or m.OnlyMode
+			if m.OnlyMode and m.OnlyMode ~= mode then continue end
+			left += 1
+			task.spawn(function()
+				local fine, src = pcall(Assets.getAsync, "weldAccessory", m.ModelName, 8)
+				if fine and typeof(src) == "Instance" and src:IsA("Model") and src.PrimaryPart then
+					table.insert(out.pieces, { source = src:Clone(), limb = m.WeldToLimb, always = m.ActiveUnequipped == true, away = m.HideEquipped == true })
+				else
+					log("look piece missing", m.ModelName)
+				end
+				left -= 1
+			end)
+		end
+		local from = os.clock()
+		while left > 0 and os.clock() - from < 10 do task.wait() end
+		return out
+	end
+
+	local SWITCH = { "ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "Highlight", "BillboardGui", "SurfaceGui" }
+	local function undress(target)
+		local w = worn[target]
+		worn[target] = nil
+		if not w then return end
+		for i = #w.undo, 1, -1 do pcall(w.undo[i]) end
+	end
+
+	local function dress(target, key, source, onBack)
+		local handle = target:FindFirstChild("handle")
+		local undo = {}
+		local own = {}
+		worn[target] = { key = key, undo = undo, own = own }
+		local function set(o, prop, v)
+			local old = o[prop]
+			o[prop] = v
+			table.insert(undo, function() o[prop] = old end)
+		end
+		local bobber = target:FindFirstChild("bobber")
+		for _, d in target:GetDescendants() do
+			if bobber and (d == bobber or d:IsDescendantOf(bobber)) or d.Parent == target and d:IsA("ParticleEmitter") then continue end
+			if d:IsA("BasePart") or d:IsA("Decal") then
+				set(d, "Transparency", 1)
+			elseif d:IsA("Light") then
+				set(d, "Brightness", 0)
+			else
+				for _, class in SWITCH do
+					if d:IsA(class) then
+						set(d, "Enabled", false)
+						break
+					end
+				end
+			end
+		end
+
+		local look = source:Clone()
+		local grip = look.PrimaryPart
+		look.Name = "Look"
+		for _, d in look:GetDescendants() do
+			if d:IsA("LuaSourceContainer") or d:HasTag(onBack and "DontShowOnBody" or "BodyModelOnly") then
+				d:Destroy()
+			elseif d:IsA("BasePart") then
+				d.Anchored, d.CanCollide, d.CanTouch, d.CanQuery, d.Massless = false, false, false, false, true
+			elseif d:IsA("Motor6D") then
+				-- Moving parts hang on the real grip, or the animations would not reach them.
+				if d.Part0 == grip then d.Part0 = handle end
+				if d.Part1 == grip then d.Part1 = handle end
+			end
+		end
+		look:PivotTo(handle.CFrame * grip.CFrame:ToObjectSpace(look:GetPivot()))
+		grip.Name = "lookGrip"
+		for _, n in { "tip", "root" } do
+			local from, to = grip:FindFirstChild(n), handle:FindFirstChild(n)
+			if from and to then set(to, "CFrame", from.CFrame) end
+			if from then from:Destroy() end
+		end
+		local weld = Instance.new("Weld")
+		weld.Part0, weld.Part1, weld.Parent = handle, grip, grip
+
+		-- The game looks for a rod's animations and sounds on its grip.
+		if not onBack then
+			local function mine(d) return d:IsA("Animation") or d:IsA("Sound") or d.Name == "disabledAnimations" end
+			for _, d in handle:GetChildren() do
+				if mine(d) then
+					if d:IsA("Animation") then own[d.AnimationId] = d.Name end
+					d.Parent = nil
+					table.insert(undo, function() d.Parent = handle end)
+				end
+			end
+			for _, d in grip:GetChildren() do
+				if mine(d) then
+					if d:IsA("Sound") then
+						d:SetAttribute("Owner", player.Name)
+						d:SetAttribute("OriginalVolume", d.Volume)
+						d:AddTag("FishingSound")
+					end
+					d.Parent = handle
+					table.insert(undo, function() d:Destroy() end)
+				end
+			end
+		end
+		look.Parent = target
+		table.insert(undo, function() look:Destroy() end)
+	end
+
+	local animator
+	local body = { list = {} }
+	local function hang(piece, char)
+		local limb = char:FindFirstChild(piece.limb)
+		if not limb then return nil end
+		local model = piece.source:Clone()
+		local root = model.PrimaryPart
+		model.Name = "LookPiece"
+		local clips, parts = {}, {}
+		for _, d in model:GetDescendants() do
+			if d:IsA("Animation") then
+				table.insert(clips, d)
+			elseif d:IsA("BasePart") then
+				d.Anchored, d.CanCollide, d.CanTouch, d.CanQuery, d.Massless = false, false, false, false, true
+				if d:GetAttribute("ShowWhileFishing") ~= nil then table.insert(parts, d) end
+			end
+		end
+		local joint = root:FindFirstChild("weld")
+		if not joint or not joint:IsA("JointInstance") then
+			joint = Instance.new("Motor6D")
+			joint.Part1, joint.Parent = root, root
+		end
+		model:PivotTo(limb.CFrame * joint.C0 * joint.C1:Inverse() * root.CFrame:ToObjectSpace(model:GetPivot()))
+		joint.Part0 = limb
+		-- Some pieces swap places while a line is out, like the sword from the tiger's mouth to your hand.
+		local swaps = {}
+		for _, p in parts do
+			local when = p:GetAttribute("ShowWhileFishing")
+			table.insert(swaps, { o = p, prop = "Transparency", when = when, on = 0, off = 1 })
+			for _, d in (p == root and model or p):GetDescendants() do
+				if d:IsA("Highlight") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then
+					table.insert(swaps, { o = d, prop = "Enabled", when = when, on = d.Enabled, off = false })
+				end
+			end
+		end
+		model.Parent = char
+		-- The piece's own server script starts its animation, so do that here.
+		local mover = model:FindFirstChildWhichIsA("Animator", true)
+		for _, clip in mover and clips or {} do
+			local track = mover:LoadAnimation(clip)
+			track.Looped = true
+			track:Play()
+		end
+		return { model = model, swaps = swaps }
+	end
+	local function clearBody()
+		for _, h in body.list do pcall(function() h.model:Destroy() end) end
+		body = { list = {} }
+		A.body = body
+	end
+	A.body = body
+	local function dressBody(key, tool, state)
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if body.key ~= key or body.char ~= char then
+			clearBody()
+			body.key, body.char = key, char
+		end
+		if not key or not hum or hum.Health <= 0 then return end
+		local held = tool ~= nil and worn[tool] ~= nil
+		local fishing_ = held and state ~= nil and state >= CASTING
+		for i, piece in loaded[key].pieces do
+			local want = piece.always or piece.away and not held or not piece.away and held
+			local h = body.list[i]
+			if h and (not want or not h.model.Parent) then
+				h.model:Destroy()
+				body.list[i], h = nil, nil
+			end
+			if want and not h then
+				h = hang(piece, char)
+				body.list[i] = h
+			end
+			if h and h.fishing ~= fishing_ then
+				h.fishing = fishing_
+				for _, w in h.swaps do w.o[w.prop] = if w.when == fishing_ then w.on else w.off end
+			end
+		end
+		-- Taking the rod out has its own move on some looks.
+		if held and body.tool ~= tool and animator then
+			local out = tool.handle:FindFirstChild("equip")
+			local off = tool.handle:FindFirstChild("disabledAnimations")
+			if out and out:IsA("Animation") and not (off and off:GetAttribute("equip")) then
+				local track = animator:LoadAnimation(out)
+				track.Priority, track.Looped = Enum.AnimationPriority.Action, false
+				track:Play(0.1)
+				track.Stopped:Once(function() track:Destroy() end)
+			end
+		end
+		body.tool = held and tool or nil
+	end
+
+	-- The server plays idle, bite, shake and fighting itself, with your real rod's poses.
+	-- Each one gets covered by the look's pose for as long as it plays.
+	local poses = {}
+	for _, a in RS.resources.animations.fishing:GetChildren() do
+		if a:IsA("Animation") then poses[a.AnimationId] = a end
+	end
+	local covers, played = {}, nil
+	local function cover(track)
+		local tool = player.Character and player.Character:FindFirstChildOfClass("Tool")
+		local w = tool and worn[tool]
+		local a = track.Animation
+		if not w or covers[track] or not a or a:IsDescendantOf(game) then return end
+		local name = w.own[a.AnimationId] or poses[a.AnimationId] and poses[a.AnimationId].Name
+		if not name then return end
+		local handle = tool.handle
+		local off = handle:FindFirstChild("disabledAnimations")
+		local new = handle:FindFirstChild(name)
+		if not (new and new:IsA("Animation")) then new = w.own[a.AnimationId] and RS.resources.animations.fishing:FindFirstChild(name) end
+		if off and off:GetAttribute(name) then new = nil elseif not new or new.AnimationId == a.AnimationId then return end
+		local mine = new and animator:LoadAnimation(new)
+		covers[track] = { track = mine, weight = track.WeightTarget }
+		if mine then
+			mine.Priority = track.Priority
+			mine:Play(0.15)
+		end
+		track:AdjustWeight(0.001, 0.1)
+		track.Stopped:Once(function()
+			if covers[track] and covers[track].track == mine then covers[track] = nil end
+			if mine then
+				mine:Stop(0.15)
+				task.delay(0.5, function() mine:Destroy() end)
+			end
+		end)
+	end
+	local function repose()
+		for track, c in covers do
+			covers[track] = nil
+			if c.track then c.track:Stop(0.15) end
+			if track.IsPlaying then track:AdjustWeight(c.weight, 0.1) end
+		end
+		if not A.alive then return end
+		for _, track in animator and animator:GetPlayingAnimationTracks() or {} do cover(track) end
+	end
+	local function follow()
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		local now = hum and hum:FindFirstChildOfClass("Animator")
+		if now == animator then return end
+		if played then played:Disconnect() end
+		animator, played = now, nil
+		table.clear(covers)
+		if now then
+			played = now.AnimationPlayed:Connect(function(track)
+				local ok, e = pcall(cover, track)
+				if not ok then log("pose error", e) end
+			end)
+			table.insert(conns, played)
+		end
+	end
+	A.covers = covers
+
+	local function wanted()
+		if not cfg.skinOn or cfg.skin == "" then return nil end
+		local key = cfg.skin
+		if loaded[key] == nil then
+			loaded[key] = fetch(key) or false
+			if not loaded[key] then
+				notify("The game did not send that look")
+				task.delay(20, function() loaded[key] = nil end)
+			end
+		end
+		return loaded[key] and cfg.skin == key and key or nil
+	end
+
+	local function round()
+		follow()
+		local key = wanted()
+		local source, targets = key and loaded[key], {}
+		for _, place in { player.Character or false, player:FindFirstChildOfClass("Backpack") or false } do
+			for _, d in place and place:GetChildren() or {} do
+				if d:IsA("Tool") and d:HasTag("RodTool") then targets[d] = false end
+				if d.Name == "RodBodyModel" and d:GetAttribute("OwnerId") == player.UserId then targets[d] = true end
+			end
+		end
+		for t in worn do
+			if targets[t] == nil then worn[t] = nil end
+		end
+		for t in seen do
+			if targets[t] == nil then seen[t] = nil end
+		end
+		for t, onBack in targets do
+			seen[t] = seen[t] or os.clock()
+			local now = worn[t] and worn[t].key
+			if now == key or not t:FindFirstChild("handle") or os.clock() - seen[t] < 0.3 then continue end
+			-- Never while a line is out.
+			local values = t:FindFirstChild("values")
+			local state = values and values:FindFirstChild("state")
+			if state and t.Parent == player.Character and state.Value >= CASTING then continue end
+			undress(t)
+			if key then
+				local ok, e = pcall(dress, t, key, source.model, onBack)
+				if not ok then
+					undress(t)
+					loaded[key] = false
+					task.delay(20, function() loaded[key] = nil end)
+					log("look error", key, e)
+					notify("That look does not fit your rod")
+				end
+			end
+			if not onBack and t.Parent == player.Character then repose() end
+		end
+		local tool, state = heldRod()
+		dressBody(key and loaded[key] and key or nil, tool, state and state.Value)
+	end
+	A.worn = worn
+	task.spawn(function()
+		while A.alive do
+			local ok, e = pcall(round)
+			if not ok then log("look error", e) end
+			task.wait(0.2)
+		end
+	end)
+
+	local startReel = Reel.StartReel
+	local function styled(self, ...)
+		local d = A.alive and cfg.skinOn and cfg.skinReel and info(cfg.skin)
+		if d and d.reel and reels:FindFirstChild(d.reel) then self.reel_name = d.reel end
+		return startReel(self, ...)
+	end
+	Reel.StartReel = styled
+	function A.stopLooks()
+		if Reel.StartReel == styled then Reel.StartReel = startReel end
+		for t in worn do undress(t) end
+		clearBody()
+		pcall(repose)
+	end
+
+	local tab = ui:Tab("Skins")
+	local top = tab:Section("Your rod, click the card to clear")
+	A.controls.skinOn = top:Toggle({ name = "Change my rod's look", desc = "Only you see it. Your rod keeps its own stats", value = cfg.skinOn, callback = bind("skinOn") })
+	A.controls.skinReel = top:Toggle({ name = "Use its reel bar", desc = "Changes the reel screen too, when that look has one", value = cfg.skinReel, callback = bind("skinReel") })
+	local card, near, list, saved, keep, drop
+	local typed = ""
+	local function show()
+		local d = info(cfg.skin)
+		card:Set(d and { image = d.icon, title = d.title, color = d.color, line1 = d.about, line2 = d.reel and "Has its own reel bar" or "Normal reel bar", right = cfg.skinOn and "On" or "Off" }
+			or { title = "No look picked", line1 = "Copy one from a player, or search below" })
+		local kept = table.find(cfg.savedLooks, cfg.skin) ~= nil
+		keep:Set(d ~= nil and not kept)
+		drop:Set(kept)
+		local rows = {}
+		for _, key in cfg.savedLooks do
+			local e = info(key)
+			if e then table.insert(rows, { value = key, left = e.title, right = e.rarity, color = e.color, on = key == cfg.skin }) end
+		end
+		saved:Set(rows)
+		rows = {}
+		for _, p in Players:GetPlayers() do
+			local body = p ~= player and p.Character and p.Character:FindFirstChild("RodBodyModel")
+			if body then
+				local skin, rod = body:GetAttribute("SkinName"), body:GetAttribute("RodName")
+				local key = skin and Skins[skin] and "skin/" .. skin or "rod/" .. tostring(rod)
+				local e = info(key)
+				if e then table.insert(rows, { value = key, left = p.DisplayName .. ", " .. e.title, right = e.rarity, color = e.color, on = key == cfg.skin }) end
+			end
+		end
+		near:Set(rows)
+		rows = {}
+		for i, m in search(typed) do
+			if i > 24 then break end
+			local e = m[1]
+			rows[i] = { value = e.key, left = e.info.title, right = e.info.rarity, color = e.info.color, on = e.key == cfg.skin }
+		end
+		list:Set(rows)
+	end
+	function A.wear(key)
+		cfg.skin = key or ""
+		save()
+		if key then A.controls.skinOn:Set(true) end
+		show()
+	end
+	card = top:Card({ callback = function() A.wear(nil) end })
+	local shelf = tab:Section("Saved rods, click one to wear it")
+	-- Save and Remove share one spot, only one shows at a time.
+	keep = shelf:Action({ text = "Save", callback = function()
+		if cfg.skin == "" or table.find(cfg.savedLooks, cfg.skin) then return end
+		table.insert(cfg.savedLooks, 1, cfg.skin)
+		cfg.savedLooks[25] = nil
+		save()
+		show()
+	end })
+	drop = shelf:Action({ text = "Remove", callback = function()
+		local i = table.find(cfg.savedLooks, cfg.skin)
+		if i then table.remove(cfg.savedLooks, i) end
+		save()
+		show()
+	end })
+	saved = shelf:Picks({ max = 24, empty = "Pick a rod, then press Save", callback = A.wear })
+	A.controls.lookSave, A.controls.lookDrop, A.controls.lookSaved = keep, drop, saved
+	near = tab:Section("Rods near you, click one to copy it"):Picks({ max = 8, empty = "Nobody near you has a rod out", callback = A.wear })
+	local finder_ = tab:Section("Find a look, click one to wear it")
+	A.controls.lookBox = finder_:Input({ placeholder = "Type a skin or a rod", value = "", callback = function(text)
+		typed = text
+		show()
+	end })
+	list = finder_:Picks({ max = 24, empty = "Every skin and rod in the game is here", callback = A.wear })
+	A.controls.lookCard, A.controls.lookNear, A.controls.lookList = card, near, list
+	show()
+	task.spawn(function()
+		while A.alive do
+			if ui.window.Visible and ui.current == tab then
+				wake()
+				show()
+			end
+			task.wait(0.5)
+		end
+	end)
+end
+A.buildLooks()
+
+---------------------------------------------------------------- events
+
+-- The side quests of Fischmas 3, read from the game's own list, on a page of their own under Events.
+function A.buildSides(E)
+	local Quests = require(RS.shared.modules.QuestShared)
+	local okList, All = pcall(function() return require(RS.shared.modules.SimpleFetchQuests) end)
+	if not okList then return log("no side quest list in this game version") end
+	local Event = require(RS.shared.modules.EventConfig.Fischmas26)
+	local V = Vector3.new
+	local GREEN, GOLD = Color3.fromRGB(80, 255, 130), Color3.fromRGB(255, 214, 90)
+	-- Fixed places, used until the villager itself has loaded.
+	local AT = {
+		["Penguin Pete Of The North The Third"] = V(17099, 139, -14519), ["Jingle the Elf"] = V(17029, 141, -14318), ["Ornament Maker Olga"] = V(17443, 141, -14215),
+		["Stocking Stuffer Stan"] = V(17437, 141, -14248), ["Old Man Winter"] = V(17521, 140, -14162), ["Mrs. Mittens"] = V(17088, 142, -14296),
+		["Reindeer Keeper Rafi"] = V(17258, 141, -14256), ["Postmaster Pip"] = V(16911, 147, -14288), ["Sleet the Snowman"] = V(17011, 142, -14345),
+		["Tinsel Tilly"] = V(17020, 141, -14329), ["Blizz the Snowman"] = V(17011, 142, -14222), ["Carol Singer Cora"] = V(17043, 141, -14297),
+		["Freezy the Snowman"] = V(17104, 143, -14340), ["Slushy the Snowman"] = V(17112, 142, -14370), ["Chilly the Snowman"] = V(17151, 143, -14213),
+		["Fireside Fred"] = V(17182, 139, -14374), ["Wrapper Wendy"] = V(17233, 141, -14303), ["Nippy the Snowman"] = V(17242, 143, -14201),
+		["Flurry the Snowman"] = V(17300, 140, -14248), ["Chimney Sweep Chester"] = V(17370, 141, -14302), ["Powder the Snowman"] = V(17585, 142, -14256),
+		["Drift the Snowman"] = V(17329, 149, -14127),
+	}
+	local PARTS = {
+		["Blizz the Snowman"] = V(16950, 144.9, -14203), ["Sleet the Snowman"] = V(16998, 140.9, -14303), ["Chilly the Snowman"] = V(17158, 139.9, -14233),
+		["Flurry the Snowman"] = V(17289, 140.1, -14214), ["Freezy the Snowman"] = V(17272.5, 140, -14304), ["Slushy the Snowman"] = V(17149, 139.6, -14341),
+		["Nippy the Snowman"] = V(17264, 140.1, -14182), ["Drift the Snowman"] = V(17320, 145.3, -14145), ["Powder the Snowman"] = V(17540, 138.4, -14287),
+	}
+	local TIPS = {
+		["Postmaster Pip"] = "Accept it before you fish. Catches from before do not count.",
+		["Nippy the Snowman"] = "Only perfect catches after you accept count. Set Perfect catches to 100% in Fishing until it is done.",
+		["Mayor Molasses"] = "He takes any 15, the cheapest first. Do him last, after the quests that need certain fish.",
+		["Ginger Grandpa"] = "Giant means over 4.58 kg for a Ginger Snapper.",
+		["Freezy the Snowman"] = "Help the 8 other snowmen first. The hat lies in a house, beside a Fischmas tree.",
+	}
+	-- Santa's step that opens the train to an area.
+	local OPENS = { ["Tinsel Timberlands"] = "Fischmas26_07_Spirit3", ["Gingerbread Town"] = "Fischmas26_11_Delivery" }
+	local function stepNumber(id)
+		for i, s in E.steps do
+			if s.id == id then return i end
+		end
+	end
+	local function isOpen(area)
+		return not OPENS[area] or Quests:IsRewardCollected(player, OPENS[area]) or E.areaOf(rootOf(player) and rootOf(player).Position or V(0, 0, 0)) == area
+	end
+
+	local S = { list = {} }
+	A.sides = S
+	local total = 0
+	for npc, q in All do
+		if type(q) == "table" and tostring(q.QuestName):find("Fischmas 2026", 1, true) then
+			local pay, extra = 0, {}
+			for _, r in q.Rewards do
+				if r[2] == "Peppermints" then pay = r[3]
+				elseif r[1] == "ItemOrFish" then table.insert(extra, r[4] .. " " .. r[2] .. (r[4] > 1 and "s" or ""))
+				elseif r[1] == "HarpoonGun" then table.insert(extra, "the " .. r[2] .. " harpoon")
+				elseif r[1] == "Xp" then table.insert(extra, commas(r[2]) .. " XP") end
+			end
+			if pay > 0 then
+				local name = npc:gsub(" Of The North The Third", "")
+				total += pay
+				table.insert(S.list, { npc = npc, name = name, id = "SFQ-" .. npc, q = q, pay = pay, extra = extra, area = q.Location,
+					spot = { name, AT[npc], npc = npc, area = q.Location }, part = PARTS[npc] and { name:gsub(" the Snowman", "") .. "'s lost part", PARTS[npc], area = q.Location } })
+			end
+		end
+	end
+
+	local function bag()
+		local list = {}
+		for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+			local f = FishLib[item.name]
+			if f and f.From == "Fischmas 3" then
+				local s = item.sub or {}
+				table.insert(list, { name = item.name, n = s.Stack or 1, shiny = s.Shiny, giant = s.Weight and s.Weight > f.WeightPool[2] / 10 * 1.99 })
+			end
+		end
+		return list
+	end
+	local function count(held, names, need)
+		local n = 0
+		for _, f in held do
+			if table.find(names, f.name) and (not need.Shiny or f.shiny) and (need.WeightClass ~= "Giant" or f.giant) then n += f.n end
+		end
+		return n
+	end
+
+	-- Where one quest stands. rows holds what it asks for, short is how many fish are missing.
+	local function look(d, held)
+		local r = { state = "new", rows = {}, short = 0, ready = true, open = isOpen(d.area) }
+		local left
+		if Quests:IsRewardCollected(player, d.id) then
+			r.state = "done"
+		elseif Quests:GetQuestInstance(player, d.id) ~= nil then
+			r.state = "on"
+			local ok, list = pcall(function() return Quests:GetActiveObjectives(player, d.id) end)
+			left = ok and type(list) == "table" and list or nil
+		end
+		for n, ob in d.q.Objectives do
+			local kind, goal, v = ob[1], tonumber(ob[2]) or 1, 0
+			local row = { kind = kind }
+			if kind == "ObtainItem" then
+				local need = ob[4] or {}
+				v = count(held, ob[3], need)
+				row.fish = #ob[3] == 1 and ob[3][1] or nil
+				row.text = (need.Shiny and "Shiny " or need.WeightClass and need.WeightClass .. " " or "") .. (row.fish or "Fischmas fish, any kind")
+			elseif kind == "SubObjectives" then
+				row.text = "Other snowmen helped"
+				for _, sub in ob[4] do
+					if Quests:IsRewardCollected(player, sub[3]) then v += 1 end
+				end
+			else
+				row.text = kind == "CatchFishAny" and (d.npc == "Nippy the Snowman" and "Perfect catches, Fischmas fish" or "Fischmas fish to catch") or tostring(ob[3])
+				row.part = kind == "CustomTrigger"
+				if r.state == "on" then
+					local ok, got = pcall(function() return Quests:GetObjectiveValue(player, d.id, n) end)
+					v = ok and tonumber(got) or 0
+				end
+			end
+			if r.state == "done" or left and not table.find(left, n) then v = goal end
+			row.v, row.goal = math.min(v, goal), goal
+			if v < goal then
+				r.ready = false
+				if kind == "ObtainItem" then r.short += goal - v end
+				if row.part then r.part = true end
+				if kind == "CatchFishAny" then r.catch = row end
+				r.miss = r.miss or row
+			end
+			r.rows[n] = row
+		end
+		r.rank = r.state == "done" and 4 or not r.open and 3 or r.ready and 1 or 2
+		return r
+	end
+	S.look = function(d) return look(d, bag()) end
+
+	local function scan()
+		local held, all = bag(), {}
+		for _, d in S.list do table.insert(all, { d = d, r = look(d, held) }) end
+		table.sort(all, function(a, b)
+			if a.r.rank ~= b.r.rank then return a.r.rank < b.r.rank end
+			if a.r.ready ~= b.r.ready then return a.r.ready end
+			if a.d.pay ~= b.d.pay then return a.d.pay > b.d.pay end
+			return a.d.npc < b.d.npc
+		end)
+		return all
+	end
+	S.scan = scan
+
+	-- The best paid quest you are able to hand in at the North Pole now. Santa's guide sends you there when you are short.
+	local nextAt, nextOne = 0, nil
+	function S.next()
+		if os.clock() > nextAt then
+			nextAt, nextOne = os.clock() + 2, nil
+			for _, x in scan() do
+				if x.r.rank == 1 and x.d.area == "North Pole" then
+					local ask = {}
+					for _, row in x.r.rows do table.insert(ask, row.goal .. " " .. row.text) end
+					nextOne = { spot = x.d.spot, say = string.format("Hand in %s for %d Peppermints", table.concat(ask, ", "), x.d.pay) }
+					break
+				end
+			end
+		end
+		return nextOne
+	end
+
+	function S.go(s)
+		if E.target == s then return E.aim(nil) end
+		local root = rootOf(player)
+		if not root then return notify("Wait until you respawn") end
+		local p = E.place(s)
+		local far = s.area ~= E.areaOf(root.Position)
+		if far or not p or A.barred(p) or (root.Position - p).Magnitude < 25 then
+			E.aim(s)
+			return notify(far and "Arrow on. Take the train to " .. s.area or "Arrow on")
+		end
+		E.aim(nil)
+		return A.toPoint(p, s[1])
+	end
+
+	-- Goes to the next stop of the quest on the page: the lost part once you accepted, else the villager. Other areas go through the train.
+	function S.take()
+		wake()
+		local x, root = S.shown, rootOf(player)
+		if not x or not root then return notify("Wait until you respawn") end
+		local d, r = x.d, look(x.d, bag())
+		if r.state == "done" then return notify("This quest is done") end
+		if not r.open then return notify(string.format("%s opens after step %d", d.area, stepNumber(OPENS[d.area]))) end
+		local s = r.state == "on" and r.part and d.part or d.spot
+		E.aim(nil)
+		if d.area == E.areaOf(root.Position) then return S.go(s) end
+		E.aim(s)
+		E.now = E.lookup()
+		return E.take()
+	end
+
+	local tab = E.tab:Sub("Fischmas side quests", "Side quests")
+	S.tab = tab
+	local top = tab:Section("Side quests, each pays once")
+	local readyInfo = top:Info({ name = "Ready to hand in", value = "" })
+	local paidInfo = top:Info({ name = "Peppermints paid", value = "" })
+	local doneInfo = top:Info({ name = "Quests done", value = "" })
+	local weekInfo = top:Info({ name = "Winter Weekend, 10% more", value = "" })
+	local one = tab:Section("Quest")
+	local refresh
+	local back = one:Action({ text = "Best one", callback = function()
+		S.pick = nil
+		refresh()
+	end })
+	one:Button({ name = "Take me there", desc = "Teleports you to this quest, or to the closest train", text = "Go", callback = function() task.spawn(S.take) end })
+	local todo = one:Picks({ max = 3, empty = "", callback = function(n)
+		local row = S.shown and S.shown.r.rows[n]
+		if not row then return end
+		if row.part then return task.spawn(S.go, S.shown.d.part) end
+		if not row.fish then return end
+		A.pickFish(row.fish)
+		for _, t in ui.tabs do
+			if t.name == "Bestiary" then ui:Select(t) end
+		end
+	end })
+	local how = tab:Section("What to do"):Notes({ max = 5 })
+	local places = tab:Section("Places, click one to teleport or get an arrow"):Picks({ max = 2, empty = "", callback = function(n)
+		local d = S.shown and S.shown.d
+		if d then task.spawn(S.go, n == 1 and d.spot or d.part) end
+	end })
+	local lists = {}
+	for _, area in { "North Pole", "Tinsel Timberlands", "Gingerbread Town" } do
+		local n = 0
+		for _, d in S.list do n += d.area == area and 1 or 0 end
+		lists[area] = tab:Section(area .. ", click a quest"):Picks({ max = math.max(n, 1), empty = "None", callback = function(npc)
+			S.pick = npc
+			tab.page.CanvasPosition = Vector2.zero
+			refresh()
+		end })
+	end
+	tab:Section("Good to know"):Notes({ max = 8 }):Set({
+		"Do not sell event fish until these are done. Sell all sells everything except your favorites.",
+		"The game takes the fish in your hand first, then your cheapest ones, favorites last. Put shiny ones away before you talk.",
+		string.format("Keep shiny fish. Santa asks for 10 different shiny ones in step %d.", stepNumber("Fischmas26_09_Spirit5")),
+		string.format("Santa also takes 15 cookies, a Big Peppermint Mocha and 3 presents in step %d, then 3 Ginger Snappers and 3 Cinnamon Cod in step %d.", stepNumber("Fischmas26_06_Spirit2"), stepNumber("Fischmas26_12_Gingerbread")),
+		"Holiday and Workshop Presents hold cookies, cocoa, mochas, pufferfish or Christmas Lights, plus some Peppermints.",
+		"Winter Weekend pays 10% more for quests and fish, and Peppermint prices drop 10%. Keep spare fish and big purchases for it.",
+		"Do not wait with Santa's own quests. His Wish closes on Dec 27, 17:00 UTC, before the weekend ends.",
+		"Rudolph gives 10% more Peppermints. You find him in last year's workshop after Santa's last quest.",
+	})
+
+	local function span(t)
+		t = math.max(0, math.floor(t))
+		if t >= 86400 then return string.format("%dd %dh", t // 86400, t % 86400 // 3600) end
+		return string.format("%dh %dm", t // 3600, t % 3600 // 60)
+	end
+	local function weekend()
+		local t = workspace:GetServerTimeNow()
+		if Event:IsWinterWeekend() then
+			local stop = Event:GetWinterWeekendEnd()
+			return stop and "On, " .. span(stop - t) .. " left" or "On"
+		end
+		local start = t + 604800 - (t - Event.WeekendAnchor.UnixTimestamp) % 604800
+		return start < Event.ExpiresAt.UnixTimestamp and "In " .. span(start - t) or "Over"
+	end
+	local function status(d, r)
+		if r.state == "done" then return "Done", GREEN end
+		if not r.open then return d.pay .. (r.ready and ", have it" or ", later") end
+		if r.ready then return d.pay .. ", ready", GREEN end
+		local word = r.short > 0 and r.short .. " short" or r.part and "find the part" or r.catch and (r.state == "on" and r.catch.v .. " of " .. r.catch.goal or "accept it") or "not yet"
+		return d.pay .. ", " .. word, r.state == "on" and GOLD or nil
+	end
+
+	function refresh()
+		local all = scan()
+		local done, paid, ready, worth, shown = 0, 0, 0, 0, nil
+		local rows = {}
+		for _, x in all do
+			local d, r = x.d, x.r
+			if r.state == "done" then done += 1 paid += d.pay end
+			if r.rank == 1 then ready += 1 worth += d.pay end
+			if d.npc == S.pick then shown = x end
+		end
+		shown = shown or all[1]
+		S.shown = shown
+		for _, x in all do
+			local list = rows[x.d.area] or {}
+			rows[x.d.area] = list
+			local right, color = status(x.d, x.r)
+			table.insert(list, { value = x.d.npc, left = x.d.name, right = right, color = color, on = x == shown })
+		end
+		for area, list in lists do list:Set(rows[area] or {}) end
+		readyInfo:Set(ready == 0 and "None" or string.format("%d, pay %s", ready, commas(worth)))
+		paidInfo:Set(commas(paid) .. " of " .. commas(total))
+		doneInfo:Set(done .. " of " .. #all)
+		weekInfo:Set(weekend())
+		back:Set(S.pick ~= nil and all[1] ~= shown)
+		if not shown then return end
+
+		local d, r = shown.d, shown.r
+		local title = string.format("%s, %d Peppermints", d.name, d.pay)
+		if one.head.Text ~= title then one.head.Text = title end
+		local want = {}
+		for n, row in r.rows do
+			local fine = row.v >= row.goal
+			want[n] = { value = n, left = row.text, right = fine and (row.kind == "ObtainItem" and r.state ~= "done" and "Have " .. row.goal or "Done") or row.v .. " of " .. row.goal, color = fine and GREEN or GOLD }
+		end
+		todo:Set(want)
+
+		local notes = {}
+		if r.state == "done" then
+			table.insert(notes, "Done and paid.")
+		elseif not r.open then
+			table.insert(notes, string.format("%s opens after step %d of Santa's quests. Keep these fish until then.", d.area, stepNumber(OPENS[d.area])))
+		elseif r.ready then
+			table.insert(notes, r.state == "on" and "You have everything. Go back and hand it in." or "You have everything. Talk to them, accept, then hand it in.")
+		elseif r.part then
+			table.insert(notes, r.state == "on" and "Click the part under Places and pick it up." or "Accept the quest first. The lost part shows up after that.")
+		end
+		if r.state ~= "done" and TIPS[d.npc] then table.insert(notes, TIPS[d.npc]) end
+		for _, row in r.rows do
+			local f = row.fish and row.v < row.goal and FishLib[row.fish]
+			if f and #notes < 4 then
+				local sky, bait = f.Weather and f.Weather[1], f.FavouriteBait
+				table.insert(notes, string.format("%s likes %s%s%s.", row.fish, sky and sky ~= "None" and sky:lower() .. " weather" or "any weather",
+					f.FavouriteTime and " by " .. f.FavouriteTime:lower() or "", bait and " and " .. bait or ""))
+			end
+		end
+		if #d.extra > 0 then table.insert(notes, "Also gives " .. table.concat(d.extra, ", ") .. ".") end
+		how:Set(notes)
+
+		local root = rootOf(player)
+		local here = root and E.areaOf(root.Position)
+		local spots = {}
+		for n, s in { d.spot, r.part and d.part or nil } do
+			local p = n == 1 and E.place(s) or s[2]
+			local gap = p and root and (root.Position - p).Magnitude
+			spots[n] = { value = n, left = s[1], on = E.target == s, color = E.target == s and E.arrow.color or nil,
+				right = E.target == s and "Arrow on" or here ~= s.area and "Arrow to train" or (not p or A.barred(p) or gap and gap < 25) and "Arrow" or "Teleport" }
+		end
+		places:Set(spots)
+		S.link:Set({ { value = 1, left = "Side quests, " .. commas(total - paid) .. " left to earn", right = ready == 0 and "Open" or ready .. " ready", color = ready > 0 and GREEN or GOLD } })
+	end
+	S.refresh = refresh
+	S.link = E.sideLink
+	refresh()
+	task.spawn(function()
+		local slow = 0
+		while A.alive do
+			wake()
+			if ui.window.Visible and (ui.current == tab or ui.current == E.tab and os.clock() > slow) then
+				slow = os.clock() + 3
+				local ok, e = pcall(refresh)
+				if not ok and S.err ~= e then
+					S.err = e
+					log("side quests error", e)
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
+end
+
+-- Santa's quests from Fischmas 3, read from the game's own quest list. Delete this block and its call when the event is over.
+-- A spot with a step follows the nearest prompt you still have to use. Its fixed point serves until those load.
+function A.buildEvents()
+	local Quests = require(RS.shared.modules.QuestShared)
+	local okList, QuestList = pcall(function() return require(RS.shared.modules.Quests.Fischmas26.SantaQuestline) end)
+	local okEvent, Event = pcall(function() return require(RS.shared.modules.EventConfig.Fischmas26) end)
+	if not okList or not okEvent then return log("Fischmas is not in this game version") end
+
+	local V = Vector3.new
+	local santa = { "Santa", V(17322, 149, -14842) }
+	local sprocket = { "Sprocket, Moosewood train", V(426.7, 133.5, 381.8) }
+	local merchant = { "Merry Merchant, sells and buys", V(17277, 142, -14263) }
+	local baits = { "Holiday Bait Crate, 1,150 C$", V(17264, 140, -14258) }
+	local villageWater = { "Water in Snowfall Village", V(17385, 135, -14076) }
+	local gingerman = { "Gingerbread Man", V(14594.9, 152.1, -14100.6) }
+	villageWater.wide = 45
+	local townWater = { "Water by Gingerbread Town", V(14582, 135, -14125), wide = 45 }
+	local timberWater = { "Water in Tinsel Timberlands", area = "Tinsel Timberlands" }
+	local presents = { "Holiday Present", "Workshop Present", "Northstar Present" }
+	local cookies = { "Sugar Cookie", "Molasses Cookie" }
+	local eventFish = { "Peppermint Perch", "Chestnut Chub", "Cinnamon Cod", "Marshmallow Mahi", "Ginger Snapper", "Christmas Tree Trout", "Coal Cod", "Mistletoe Mullet",
+		"Snowglobe Sculpin", "Figgy Flounder", "Sugar Cookie", "Molasses Cookie", "Peppermint Mocha", "Oarfishnament", "Santa Walrus" }
+	-- go holds the stops for each objective, in order: { place or its number in spots, what to do, conditions }.
+	-- buy = price of a one time purchase, have = items to hold before the next stop, cost = price of such an item, turn = numbers visited in order.
+	local function stat(name)
+		local s = workspace:FindFirstChild("PlayerStats")
+		for _, part in { player.Name, "T", player.Name, "Stats", name } do s = s and s:FindFirstChild(part) end
+		return s
+	end
+	-- Santa turned a title and the Tiny Snowman bobber down. He asks you to dress the part, so this looks at worn accessories.
+	local FESTIVE = { "Christmas Mittens", "Christmas Pajamas", "Snow-Skis", "Ugly Sweater", "Snowshoes" }
+	local function festive()
+		local worn = Data.PlayerDataReplicator:TryIndex({ "EquippedAccessories" }) or {}
+		for _, name in FESTIVE do
+			if worn[name] then return true end
+		end
+		return false
+	end
+	local STEPS = {
+		{ id = "Fischmas26_01_Factory", name = "Trouble at the North Pole",
+			todo = { "Find Santa's Factory", "Speak to CarbonMeister" },
+			how = {
+				"Follow the pink arrow and the light beam. They lead you to Sprocket first, then to the Factory.",
+				"Far from Moosewood? Click Take me there above. Then talk to Sprocket and ride to the North Pole.",
+				"The Factory is the big building with a neon present on its roof. CarbonMeister stands right of the door.",
+				"Open the calendar at Tom Elf each day. Today's door is free. A missed day costs Robux, so skip those.",
+			},
+			go = { { { 3, "Walk to the building with the neon present on its roof" } }, { { 4, "Talk to him, right of the Factory door" } } },
+			spots = { sprocket, { "Tom Elf, daily calendar", V(386, 134, 379) }, { "Santa's Factory", V(17336, 150, -14717), front = true }, { "CarbonMeister", V(17358, 148.5, -14704) } } },
+		{ id = "Fischmas26_02_Santa", name = "The Man in the Chair",
+			todo = { "Find Santa inside the Factory" },
+			how = { "Go inside and talk to Santa in his office at the back." },
+			go = { { { 1, "Go through the Factory door. His office is at the back" } } },
+			spots = { santa } },
+		{ id = "Fischmas26_03_Repairs", name = "Minor Issues",
+			todo = { "Clear stuck materials", "Replace missing parts", "Clean up messes" },
+			how = {
+				"All nine spots are inside the Factory. Follow the arrow from one to the next.",
+				"Keep the 3 Holiday Presents you get. Step 6 needs 3 presents. You also get 250 Peppermints.",
+			},
+			go = { { { 1, "Clear the jam" } }, { { 2, "Replace the part" } }, { { 3, "Clean up the mess" } } },
+			spots = { { "Nearest jam", V(17336, 148, -14771), step = "ClearJam" }, { "Nearest missing part", V(17359, 152, -14819), step = "ReplacePart" }, { "Nearest mess", V(17323, 149, -14737), step = "CleanMess" }, santa } },
+		{ id = "Fischmas26_04_Stream", name = "Large Living Foreign Object",
+			todo = { "Pick up CarbonMeister's camera", "Start a stream and read chat" },
+			how = { "The camera lies on the Factory floor. Pick it up, start the stream and stay until chat is done." },
+			go = { { { 1, "Pick up the camera" } }, { { false, "Start the stream and read chat until it is done" } } },
+			spots = { { "Camera", V(17336, 148, -14771), step = "PickUpCamera" }, santa } },
+		{ id = "Fischmas26_05_Spirit1", name = "Fischmas Spirit I",
+			todo = { "Any Fischmas 3 fish, to show", "Talk to Santa in a Fischmas cosmetic" },
+			how = {
+				"Cast into any water at the North Pole. The first event fish counts, and you keep it.",
+				"Santa wants you to dress the part. Guides name the Christmas Mittens. The Christmas Pajamas are worn too. Ask players to trade or lend you one.",
+				"Do not buy the Tiny Snowman bobber for this. Santa turned it down. Titles fail too, and the Wreath in the shop is furniture.",
+				"Equip it in your Equipment Bag, Accessories tab. Then talk to Santa.",
+				"From now on, favorite one Shiny of each event fish. Step 9 needs 10 different ones.",
+				"You get the Snowglobe, which fast travels between event areas.",
+			},
+			go = { { { 1, "Cast here. Any event fish counts", have = eventFish }, { 2, "Talk to Santa with your event cosmetic on" } }, { { false, "Get the Christmas Mittens or Pajamas in a trade, then equip them under Accessories", done = festive }, { 2, "Talk to Santa with it on" } } },
+			spots = { villageWater, santa } },
+		{ id = "Fischmas26_06_Spirit2", name = "Fischmas Spirit II",
+			todo = { "Sugar or Molasses Cookies, any mix", "Big Peppermint Mocha", "Presents, any kind" },
+			fish = { "Sugar Cookie", "Molasses Cookie", "Peppermint Mocha" },
+			how = {
+				"Buy the Cookie Caster first, 500 Peppermints. Cookies bite twice as often on it, and step 7 needs a Fischmas rod.",
+				"Fish cookies in clear weather with Gingerbread Grub. Your Clearcast Totem clears the sky.",
+				"Fish the Mocha on a rainy night until one says Big.",
+				"The 3 presents from step 3 count. More cost 20 Peppermints each in the Factory.",
+				"The cookie bait also brings Ginger Snapper and Cinnamon Cod. Keep 3 of each for step 12.",
+			},
+			go = { { { 1, "Buy the Cookie Caster", buy = 500 }, { 3, "Catch the cookies here", have = cookies }, { 5, "Bring Santa the cookies" } }, { { 3, "Catch a Big Peppermint Mocha, then bring it to Santa" } }, { { 4, "Buy presents", have = presents, cost = 20 }, { 5, "Bring Santa the presents" } } },
+			spots = { { "Cookie Caster, 500 Peppermints", V(17367.5, 139.4, -14310.5) }, baits, villageWater, { "Holiday Present, 20 Peppermints", V(17328.7, 146.3, -14762.3) }, santa } },
+		{ id = "Fischmas26_07_Spirit3", name = "Fischmas Spirit III", cost = 2500,
+			todo = { "Hang Oarfishnaments on the tree", "Show Santa a Fischmas rod", "Holiday Relic, to show" },
+			fish = { "Oarfishnament" },
+			how = {
+				"Catch 10 Oarfishnaments with Mistletoe Cluster on a windy night. Hang them at the big tree.",
+				"Hold the Cookie Caster when you talk to Santa.",
+				"Buy the Holiday Relic for 2,000 Peppermints. Fishing one up is a 0.2% roll per catch.",
+				"This opens the train to Tinsel Timberlands.",
+			},
+			go = { { { 2, "Catch the Oarfishnaments here", have = { "Oarfishnament" } }, { 3, "Hang an Oarfishnament here" } }, { { 6, "Hold the Cookie Caster, then talk to Santa" } }, { { 4, "Buy the Holiday Relic", have = { "Holiday Relic" }, cost = 2000 }, { 6, "Show Santa the Holiday Relic" } } },
+			spots = { baits, villageWater, { "Next spot on the tree", V(17488, 150, -14238), step = "PlaceOarfishnament" }, { "Holiday Relic, 2,000 Peppermints", V(17289, 140, -14253.5) }, merchant, santa } },
+		{ id = "Fischmas26_08_Spirit4", name = "Fischmas Spirit IV", cost = 5000,
+			todo = { "Catch any fish in Tinsel Timberlands", "Give 3 villagers a present", "Ribboned Relic, to show" },
+			how = {
+				"Any fish counts. Stand at the water, turn on Auto cast and let 50 catches run.",
+				"Bring 3 Holiday Presents for the villagers, 20 Peppermints each. All three live in Snowfall Village.",
+				"Buy the Ribboned Relic in Tinsel Timberlands for 5,000 Peppermints. Fishing one up is a 0.05% roll per catch.",
+			},
+			go = { { { timberWater, "Cast into any water here until 50 are done" } }, { { { "Holiday Present, 20 Peppermints", V(17328.7, 146.3, -14762.3) }, "Buy presents", have = presents, cost = 20 }, { 2, "Give a present", turn = { 2, 3, 4 } } }, { { 1, "Buy the Ribboned Relic", have = { "Ribboned Relic" }, cost = 5000 }, { 6, "Show Santa the Ribboned Relic" } } },
+			spots = { { "Ribboned Relic, 5,000 Peppermints", V(14625.7, 147.6, -15968.8) }, { "Northern Librarian", V(17409, 144.7, -14267) }, { "Northern Toymaker", V(17384.6, 145.6, -14174) }, { "Northern Baker", V(17410, 142.6, -14328) }, merchant, santa } },
+		{ id = "Fischmas26_09_Spirit5", name = "Fischmas Spirit V", cost = 10000,
+			todo = { "Northstar Shark, to show", "Different Shiny event fish", "Help in an Ornament Rush", "Northstar Relic, to show" },
+			fish = { "Northstar Shark", "Peppermint Perch", "Mistletoe Mullet", "Christmas Tree Trout" },
+			how = {
+				"The slowest step. Work on all four parts together.",
+				"Shark: Northstar Bait on a clear day. It weighs 14,000 kg or more. Rod Of The Depths holds 30,000 kg, Cookie Caster holds 200.",
+				"Shiny: the common fish listed here bite the most, so they fill the 10 fastest.",
+				"Ornament Rush: a 1% roll each minute per server, 2% after a shark. Talk to Santa when he lands, then fish an ornament from the marked pools. Join another server if yours stays quiet.",
+				"Relic: 10,000 Peppermints at the top of the big tree. A rush gift holds one 1% of the time.",
+			},
+			go = { { { 2, "Catch a Northstar Shark here", have = { "Northstar Shark" } }, { 4, "Show Santa the Northstar Shark" } }, { { 2, "Catch 10 different Shiny event fish, then show Santa" } }, { { false, "Wait for an Ornament Rush, then talk to Santa when he lands" } }, { { 1, "Buy the Northstar Relic", have = { "Northstar Relic" }, cost = 10000 }, { 4, "Show Santa the Northstar Relic" } } },
+			spots = { { "Northstar Relic, 10,000 Peppermints", V(17508, 345, -14198) }, villageWater, merchant, santa } },
+		{ id = "Fischmas26_10_Chute", name = "Down the Gift Chute",
+			todo = { "Jump down the Gift Chute", "Catch the Krampus Kraken", "Follow the conveyor out" },
+			fish = { "Krampus Kraken" },
+			how = {
+				"Before you jump: Endless air on, Rod Of The Depths in hand, Northstar Bait on. The Kraken weighs 18,000 kg or more.",
+				"The room floods for 2 minutes. Stand on the boxes on the conveyor and cast from there.",
+				"The water freezes once you land it. Walk out along the conveyor. You get 1,000 Peppermints, keep them for step 12.",
+			},
+			go = { { { 1, "Jump in. Endless air on, strong rod in hand" } }, { { false, "Stand on the conveyor boxes and catch the Krampus Kraken" } }, { { false, "Follow the conveyor out" } } },
+			spots = { { "Gift Chute", V(17336.4, 150.5, -14811.6) } } },
+		{ id = "Fischmas26_11_Delivery", name = "Special Delivery",
+			todo = { "Question the Cargo Elf", "Ask Santa about his sleigh" },
+			how = { "The tunnel from the chute ends at the train. The Cargo Elf stands there.", "Then talk to Santa. His sleigh shrinks you and flies you to Gingerbread Town." },
+			go = { { { 1, "Talk to the Cargo Elf at the end of the tunnel" } }, { { 2, "Ask Santa about his sleigh" } } },
+			spots = { { "Cargo Elf", nil, npc = "Cargo Elf" }, santa } },
+		{ id = "Fischmas26_12_Gingerbread", name = "A Small Problem", cost = 1000,
+			todo = { "Ask 3 people in town", "Pay the Gingerbread Man in Peppermints", "Ginger Snapper", "Cinnamon Cod" },
+			fish = { "Ginger Snapper", "Cinnamon Cod" },
+			how = {
+				"Talk to 3 people in town. Mayor Molasses, Sid and Ivan stand close together.",
+				"Give 1,000 Peppermints and the fish to the Gingerbread Man, not to Santa.",
+				"Both fish bite in the water around town on Gingerbread Grub.",
+			},
+			go = { { { 1, "Talk to people in town", turn = { 1, 2, 3 } } }, { { 4, "Pay 1,000 Peppermints", cost = 1000 } }, { { townWater, "Catch Ginger Snappers here", have = { "Ginger Snapper" } }, { 4, "Hand over the Ginger Snappers" } }, { { townWater, "Catch Cinnamon Cods here", have = { "Cinnamon Cod" } }, { 4, "Hand over the Cinnamon Cods" } } },
+			spots = { { "Mayor Molasses", V(14607.5, 150, -14100) }, { "Snickerdoodle Sid", V(14629.5, 149.6, -14120) }, { "Icing Ivan", V(14563, 149.8, -14170) }, gingerman } },
+		{ id = "Fischmas26_12b_Rescue", name = "Some Assembly Required",
+			todo = { "Open the large red present", "Get Elf Hats from the Station Elf", "Ride the train to the North Pole" },
+			how = { "Open the present on the Gingerbread House porch, talk to the Station Elf, then ride with Sprocket beside the elf." },
+			go = { { { 1, "Open the present on the porch" } }, { { 2, "Get the Elf Hats" } }, { { 3, "Ride to the North Pole" } } },
+			spots = { { "Large red present", V(14569.3, 157.8, -14120.2) }, { "Station Elf", V(14765, 153, -14032) }, { "Sprocket, Gingerbread train", V(14767, 153, -14056) }, santa } },
+		{ id = "Fischmas26_13_Workshop", name = "Saving Fischmas",
+			todo = { "Gather workshop materials", "Deliver presents down chimneys" },
+			how = {
+				"The 6 materials lie around the Abandoned Workshop beside the Factory.",
+				"Infinite jump gets you onto the 8 roofs in Snowfall Village.",
+				"You land inside each house. Eat the milk and cookies by the fireplace before you leave. That is step 15.",
+				"You get the Northstar Ticket for the train to the castle.",
+			},
+			go = { { { 1, "Pick up the material" } }, { { 2, "Climb the roof and use the chimney" } } },
+			spots = { { "Nearest material", V(17336, 150, -14717), step = "WorkshopMaterial" }, { "Nearest chimney", V(17439, 167.6, -14174.4), step = "Chimney" }, santa } },
+		{ id = "Fischmas26_Milk", name = "Tradition, for the Milk Rod",
+			todo = { "Eat milk and cookies in the houses" },
+			how = {
+				"Do this together with step 14, one plate in each house.",
+				"The Milk Rod has no weight limit and adds 30% progress on every catch. Use it for the serpent.",
+			},
+			go = { { { 1, "Eat the milk and cookies" } } },
+			spots = { { "Nearest plate", V(17415.6, 141.8, -14197.8), step = "MilkAndCookies" } } },
+		{ id = "Fischmas26_14_Serpent", name = "Chasing the Hollyfrost Serpent",
+			todo = { "Reel it in at Northstar Castle", "Follow the presents in Winter Village", "Hollyfrost Serpent, to show" },
+			fish = { "Hollyfrost Serpent" },
+			how = {
+				"Hold the Milk Rod for both fights. Guides say the last bite needs a Fischmas rod. The serpent weighs 5,500 kg or more, too much for the Cookie Caster.",
+				"Take the train to Northstar Castle and use the serpent prompt at the water.",
+				"Then go to Winter Village, follow the presents to the water and catch it there.",
+				"Show it to Santa. You get Santa's Wishkeeper and 5,000 Peppermints.",
+			},
+			go = { { { 1, "Hold the Milk Rod, then use the prompt" } }, { { 2, "Follow the presents to the water" } }, { { 3, "Show Santa the serpent" } } },
+			spots = { { "Serpent at Northstar Castle", V(14948.4, 167.5, -23632.6) }, { "Present trail, Winter Village", V(23050, -18.8, -24072) }, santa } },
+		{ id = "Fischmas26_Legacy1", name = "Get the Wish Ticket",
+			todo = { "Enter the old workshop in Winter Village" },
+			how = {
+				"Click the workshop below, then walk inside. The ticket lands in your bag.",
+				"Favorite it. Keep it in your bag, since a ticket in storage does not count.",
+				"Use the Santa's Letter button while his wish is open. Send your normal wish first. The second letter uses the ticket.",
+				"Letters are final. The game warns you when a rod needs a higher level than yours.",
+			},
+			go = { { { 1, "Walk inside to get the ticket" } } },
+			spots = { { "Old workshop, Winter Village", V(22712, 3, -23825) } } },
+	}
+
+	local tab = ui:Tab("Events")
+	local top = tab:Section("Fischmas, Santa's quests to the Wish Ticket")
+	local wishInfo = top:Info({ name = "Santa's Wish", value = "" })
+	local doneInfo = top:Info({ name = "Steps done", value = "" })
+	local mintInfo = top:Info({ name = "Peppermints, have and need", value = "" })
+	local E = { steps = STEPS, tab = tab, arrow = { color = Color3.fromRGB(255, 120, 122) } }
+	A.events = E
+	E.sideLink = tab:Section("The fastest Peppermints"):Picks({ max = 1, empty = "", callback = function()
+		if A.sides then ui:Select(A.sides.tab) end
+	end })
+	local lead = tab:Section("Go here now")
+	local leadText = lead:Notes({ max = 1 })
+	lead:Button({ name = "Take me there", desc = "Teleports you, or to the closest train", text = "Go", callback = function() task.spawn(E.take) end })
+	lead:Button({ name = "Ping it", desc = "Shows and sounds the spot again", text = "Ping", callback = function() E.ping() end })
+	A.controls.eventGuide = lead:Toggle({ name = "Guide me", desc = "Arrow, light beam and highlight on your next objective", value = cfg.eventGuide, callback = bind("eventGuide") })
+	A.controls.eventPing = lead:Toggle({ name = "Ping sound", desc = "Plays when your objective changes", value = cfg.eventPing, callback = bind("eventPing") })
+	local pick, refresh -- nil follows your current step
+	local focus -- objective you clicked in your current step
+	local todoSection = tab:Section("To do")
+	local now = todoSection:Action({ text = "My step", callback = function()
+		pick = nil
+		refresh()
+	end })
+	local todo = todoSection:Picks({ max = 4, empty = "", callback = function(n)
+		if E.shown ~= E.current() then return notify("The guide follows your current step") end
+		focus = { step = E.shown, n = n }
+		E.aim(nil)
+		refresh()
+	end })
+	local how = tab:Section("Easiest way"):Notes({ max = 6 })
+	local places = tab:Section("Places, click one to teleport or get an arrow")
+	local spotPicks
+	local fishSection = tab:Section("Fish for this step, click one for its card")
+	local fishPicks = fishSection:Picks({ max = 4, empty = "No fish needed", callback = function(name)
+		A.pickFish(name)
+		for _, t in ui.tabs do
+			if t.name == "Bestiary" then ui:Select(t) end
+		end
+	end })
+	local stepPicks = tab:Section("All steps, click one"):Picks({ max = #STEPS, empty = "", callback = function(i)
+		pick = i
+		tab.page.CanvasPosition = Vector2.zero
+		refresh()
+	end })
+	tab:Section("Peppermints"):Notes({ max = 5 }):Set({
+		"Side quests first. They pay up to 1,000 each for fish the merchant buys for 1 to 5. Do not sell those fish before.",
+		"The Merry Merchant buys Fischmas fish only. 500 C$ of value gives about 1 Peppermint. In a test, fishing gave 6 to 15 a minute and harpooning about 7.",
+		"In a Northstar Borealis use the rod instead. It gives 10 times the luck and mutations worth up to 10 times more.",
+		"Relics are the big cost, 17,000 of the total. A relic you fish up or get from a rush saves its price.",
+		"From Dec 26, 23:00 UTC, shops cost 10% less and sales pay 10% more for 36 hours.",
+	})
+
+	local GREEN, GOLD = Color3.fromRGB(80, 255, 130), Color3.fromRGB(255, 214, 90)
+
+	local function state(i)
+		local id = STEPS[i].id
+		if Quests:IsRewardCollected(player, id) then return "done" end
+		return Quests:GetQuestInstance(player, id) ~= nil and "now" or "locked"
+	end
+	E.state = state
+	-- Your step is the first open one. With none open it is the first one left.
+	local function current()
+		local left
+		for i in STEPS do
+			local s = state(i)
+			if s == "now" then return i end
+			if s ~= "done" then left = left or i end
+		end
+		return left or #STEPS
+	end
+	E.current = current
+
+	local function place(s)
+		local root = rootOf(player)
+		if s.step and root then
+			local best, gap
+			for _, x in CollectionService:GetTagged("Fischmas26StoryPrompt") do
+				if x:GetAttribute("Step") == s.step and x:GetAttribute("Fischmas26Used") ~= true and x:IsA("PVInstance") and x:IsDescendantOf(workspace) then
+					local prompt = x:FindFirstChildWhichIsA("ProximityPrompt", true)
+					local p = x:GetPivot().Position
+					local d = (p - root.Position).Magnitude + (prompt and prompt.Enabled and 0 or 100000)
+					if not gap or d < gap then best, gap = p, d end
+				end
+			end
+			if best then return best end
+		elseif s.npc then
+			for _, x in workspace.world.npcs:GetDescendants() do
+				if x.Name == s.npc and x:IsA("Model") then return x:GetPivot().Position end
+			end
+		end
+		return s[2]
+	end
+	E.place = place
+
+	local function mints()
+		local s = workspace:FindFirstChild("PlayerStats")
+		for _, name in { player.Name, "T", player.Name, "LocalCurrencies", "Peppermints" } do s = s and s:FindFirstChild(name) end
+		return s and s.Value or 0
+	end
+
+	-- Your count and the goal for one objective.
+	local function progress(i, n)
+		local id, st = STEPS[i].id, state(i)
+		local o = QuestList[id] and QuestList[id].List[n]
+		local goal = o and tonumber(o[2]) or 1
+		if st == "done" then return goal, goal end
+		if st == "locked" then return 0, goal end
+		local ok, got = pcall(function() return Quests:GetObjectiveValue(player, id, n) end)
+		local fine, open = pcall(function() return Quests:GetActiveObjectives(player, id) end)
+		if fine and type(open) == "table" and not table.find(open, n) then return goal, goal end
+		return ok and tonumber(got) or 0, goal
+	end
+
+	local function holding(names)
+		local n = 0
+		for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+			if table.find(names, item.name) then n += item.sub and item.sub.Stack or 1 end
+		end
+		return n
+	end
+
+	-- Event areas, each with its own train stop. Anything else counts as the open sea.
+	local AREAS = {
+		{ "North Pole", V(17231, 0, -14361), 1100 }, { "Gingerbread Town", V(14600, 0, -14100), 900, V(14767, 153, -14056) },
+		{ "Tinsel Timberlands", V(14620, 0, -16000), 900, V(14621.8, 153, -16107) }, { "Northstar Castle", V(15400, 0, -23800), 1300, V(15972, 161, -24025) },
+		{ "Winter Village", V(22800, 0, -23950), 900, V(22888, 2.6, -24031) },
+	}
+	local function areaOf(p)
+		for _, a in AREAS do
+			if (p * V(1, 0, 1) - a[2]).Magnitude < a[3] then return a[1], a end
+		end
+		return "Moosewood"
+	end
+	E.areaOf = areaOf
+	-- The conductor of an area, and his model once it has loaded.
+	local function train(name, a)
+		local node = workspace.world.map.Fischmas3["Northstar Express Nodes"]:FindFirstChild(name)
+		local m = node and node:FindFirstChild("Sprocket")
+		if m then return m:GetPivot().Position, m end
+		return a and a[4] or not a and sprocket[2] or nil
+	end
+
+	local function aim(s)
+		E.target = s
+	end
+	E.aim = aim
+
+	-- The next stop on your current step.
+	local function spotOf(step, h, k) return type(h[1]) == "number" and step.spots[k or h[1]] or h[1] or nil end
+	local function nextStop(i)
+		i = i or current()
+		local step, n = STEPS[i], nil
+		if focus and focus.step ~= i then focus = nil end
+		for k = 0, #step.todo do
+			local at = k == 0 and (focus and focus.n) or k
+			if at > 0 then
+				local v, goal = progress(i, at)
+				if v < goal then n = at break end
+			end
+		end
+		if not n then
+			local last = step.go[#step.go]
+			last = spotOf(step, last[#last])
+			return last, "Finish the step here", i, 0
+		end
+		local v, goal = progress(i, n)
+		for k, h in step.go[n] do
+			local s = spotOf(step, h, h.turn and h.turn[math.min(v + 1, #h.turn)])
+			local wants = h.done and not h.done() or h.buy and not cfg.eventBuys[s[1]] or h.have and holding(h.have) < goal - v or k == #step.go[n]
+			if wants then
+				local price = h.buy or h.cost
+				if price and mints() < price then
+					local side = A.sides and A.sides.next()
+					if side then return side.spot, side.say, i, n end
+					return merchant, string.format("You need %s Peppermints. Sell fish here", commas(price)), i, n
+				end
+				return s, h[2], i, n
+			end
+		end
+		return nil
+	end
+
+	E.nextStop = nextStop
+
+	-- Where you go right now. A stop in another area turns into the train that leads there.
+	local function lookup()
+		local root = rootOf(player)
+		if not root then return nil end
+		local s, say, i, n = E.target, nil, nil, 0
+		if s then say = "You picked this place" else
+			if not cfg.eventGuide or cfg.questGuide then return nil end
+			s, say, i, n = nextStop()
+		end
+		local g = { spot = s, say = say, manual = E.target ~= nil, key = tostring(i) .. "/" .. n .. "/" .. tostring(s and s[1]) .. "/" .. tostring(say) }
+		if not s then return g end
+		g.name = s[1]
+		local p = place(s)
+		g.final = p
+		local here, a = areaOf(root.Position)
+		if here == "North Pole" and root.Position.Y < -200 then
+			g.say = "Follow the conveyor out first"
+			return g
+		end
+		local there = s.area or p and areaOf(p)
+		if there and there ~= here then
+			g.pos, g.model = train(here, a)
+			g.name = "Sprocket, " .. here .. " train"
+			g.say = "Talk to Sprocket, ride to " .. (there == "North Pole" and "the " or "") .. there
+			g.ride = there
+			g.key ..= "/" .. here
+			return g
+		end
+		g.pos = p
+		return g
+	end
+	E.lookup = lookup
+
+	-- The thing to light up at a stop.
+	local function modelAt(s, p)
+		if s.front then
+			for _, m in workspace.world.map.Fischmas3.Factory:GetChildren() do
+				if m:IsA("Model") and (m:GetPivot().Position - V(17336.5, 160.3, -14715)).Magnitude < 40 then
+					local at, size = m:GetBoundingBox()
+					if size.X > 50 and size.X < 60 and (at.Position - V(17336.5, 160.3, -14715)).Magnitude < 6 then return m end
+				end
+			end
+			return nil
+		end
+		if s.wide then return nil end
+		if s.step then
+			for _, x in CollectionService:GetTagged("Fischmas26StoryPrompt") do
+				if x:GetAttribute("Step") == s.step and x:IsA("PVInstance") and (x:GetPivot().Position - p).Magnitude < 1 then return x end
+			end
+			return nil
+		end
+		local best, gap = nil, 9
+		for _, list in { workspace.world.npcs:GetDescendants(), workspace.world.interactables.FischmasInteractables:GetChildren() } do
+			for _, m in list do
+				if m:IsA("Model") then
+					local d = (m:GetPivot().Position - p).Magnitude
+					if d < gap then best, gap = m, d end
+				end
+			end
+		end
+		return best
+	end
+
+	E.thing = modelAt
+
+	local function buildMarks()
+		buildBest(E.arrow)
+		local t = E.arrow
+		t.glow.FillTransparency = 0.6
+		t.label.Size, t.label.AnchorPoint, t.label.TextWrapped = UDim2.fromOffset(300, 74), Vector2.new(0.5, 0.74), true
+		t.label.TextYAlignment = Enum.TextYAlignment.Bottom
+		local beam = Instance.new("CylinderHandleAdornment")
+		beam.Adornee, beam.AlwaysOnTop, beam.ZIndex, beam.Height = workspace.Terrain, true, 0, 400
+		beam.Color3, beam.Transparency, beam.Visible = t.color, 0.55, false
+		beam.Parent = t.gui
+		E.beam = beam
+		E.rings = {}
+		for n = 1, 3 do
+			local ring = Instance.new("Frame")
+			ring.BackgroundTransparency, ring.AnchorPoint, ring.Visible = 1, Vector2.new(0.5, 0.5), false
+			local line, round = Instance.new("UIStroke"), Instance.new("UICorner")
+			line.Color, line.Thickness, line.Parent = t.color, 4, ring
+			round.CornerRadius, round.Parent = UDim.new(1, 0), ring
+			ring.Parent = t.gui
+			E.rings[n] = { frame = ring, line = line }
+		end
+		local sound = Instance.new("Sound")
+		sound.SoundId, sound.Volume, sound.Parent = "rbxasset://sounds/electronicpingshort.wav", 0.6, t.gui
+		E.sound = sound
+	end
+
+	function E.ping(quiet)
+		wake()
+		local g = E.now
+		if not g then return notify(cfg.eventGuide and "Nothing to ping yet" or "Turn on Guide me first") end
+		if g.pos then E.pingAt = os.clock() end
+		if E.sound and not (quiet and not cfg.eventPing) then game:GetService("SoundService"):PlayLocalSound(E.sound) end
+		notify(g.name or g.say)
+	end
+
+	function E.take()
+		local g, root = E.now, rootOf(player)
+		if not g or not root then return notify("No objective to go to") end
+		local to, name = g.pos, g.name
+		-- An open area needs no train once you reached its step.
+		if g.ride and g.final and not guarded(g.final) and state(current()) == "now" then to, name = g.final, g.spot[1] end
+		if not to then return notify(g.say or "No spot for this one") end
+		if guarded(root.Position) and not (A.inPole(root.Position) and A.inPole(to)) then return notify("The game guards this area. Follow the arrow") end
+		if A.barred(to) then return notify("The game guards that area. Follow the arrow") end
+		if (root.Position - to).Magnitude < 25 then return E.ping() end
+		return A.toPoint(to, name)
+	end
+	local function hideMarks()
+		E.arrow.best = nil
+		hideBest(E.arrow)
+		if E.beam then E.beam.Visible = false end
+	end
+
+	local lastMints
+	local function drawArrow()
+		local root = rootOf(player)
+		-- Peppermints that drop beside a shop mean you bought its item.
+		local m = mints()
+		if root and lastMints and m < lastMints then
+			for _, step in STEPS do
+				for _, stops in step.go do
+					for _, h in stops do
+						local s = h.buy and step.spots[h[1]]
+						if s and lastMints - m >= h.buy * 0.85 and (root.Position - s[2]).Magnitude < 40 then
+							cfg.eventBuys[s[1]] = true
+							save()
+						end
+					end
+				end
+			end
+		end
+		lastMints = m
+
+		if not E.arrow.gui then buildMarks() end
+		local g = lookup()
+		E.now = g
+		if not g then
+			E.key = nil
+			return hideMarks()
+		end
+		local p, s = g.pos, g.spot
+		local gap = p and (root.Position - p).Magnitude
+		g.gap = gap
+		if g.manual and gap and gap < 9 and not s.step and not g.ride then
+			notify("You are at " .. g.name)
+			return aim(nil)
+		end
+		if E.key ~= g.key then
+			E.key, E.model, E.modelAt = g.key, nil, 0
+			E.ping(true)
+		end
+		if p and not g.ride and s.wide and gap < s.wide then return hideMarks() end
+		-- A stop without a place shows its text at the top of the screen.
+		E.arrow.arrow.Visible = p ~= nil
+		if not p then
+			hideMarks()
+			E.arrow.label.Text = g.say or ""
+			E.arrow.label.Position = UDim2.new(0.5, 0, 0, 120)
+			E.arrow.gui.Enabled = true
+			return
+		end
+		if g.model then
+			E.model = g.model
+		elseif not E.model or not E.model.Parent or s.step then
+			if s.step or os.clock() - E.modelAt > 2 then E.model, E.modelAt = not g.ride and gap < 900 and modelAt(s, p) or nil, os.clock() end
+		end
+		local t = E.arrow
+		t.best = { box = { Position = p, Size = V(0, 5, 0), Parent = workspace } }
+		t.label.Text = string.format("%s\n%s\n%s studs", g.name, g.say or "", commas(gap))
+		t.glow.Adornee = E.model
+		t.glow.Enabled, t.gui.Enabled = E.model ~= nil, true
+		E.beam.CFrame = CFrame.new(p + V(0, 200, 0)) * CFrame.Angles(math.pi / 2, 0, 0)
+		E.beam.Radius = math.clamp(gap / 250, 0.5, 12)
+		E.beam.Visible = gap > 20
+	end
+
+	-- Real trips only between areas the game leaves open. The rest get an arrow.
+	function E.go(i, n)
+		local s = STEPS[i].spots[n]
+		if E.target == s then return aim(nil) end
+		local p, root = place(s), rootOf(player)
+		if not p then return notify("Not loaded yet. Get closer first") end
+		if not root then return notify("Wait until you respawn") end
+		local stuck = guarded(root.Position) and not (A.inPole(root.Position) and A.inPole(p))
+		if A.barred(p) then
+			aim(s)
+			return notify("Arrow on. The game guards that area, so take the train or Snowglobe")
+		end
+		if (root.Position - p).Magnitude < 60 or stuck then
+			aim(s)
+			return notify(stuck and "Arrow on. Leave this guarded area by train first" or "Arrow on, you are close")
+		end
+		if s ~= sprocket and s[1] ~= "Tom Elf, daily calendar" and state(i) == "locked" then return notify("Reach step " .. i .. " first") end
+		aim(nil)
+		return A.toPoint(p, s[1])
+	end
+
+	spotPicks = places:Picks({ max = 6, empty = "", callback = function(n) task.spawn(E.go, E.shown, n) end })
+
+	local function span(t)
+		t = math.max(0, math.floor(t))
+		if t >= 86400 then return string.format("%dd %dh", t // 86400, t % 86400 // 3600) end
+		return string.format("%dh %dm", t // 3600, t % 3600 // 60)
+	end
+	function refresh()
+		local at = current()
+		local i = pick or at
+		E.shown = i
+		local step, t = STEPS[i], workspace:GetServerTimeNow()
+		local wish = Event:GetSantaWishState()
+		wishInfo:Set(wish == "Open" and "Open, " .. span(Event.SantaWishExpiresAt.UnixTimestamp - t) .. " left" or t < Event.SantaWishStartsAt.UnixTimestamp and "Opens in " .. span(Event.SantaWishStartsAt.UnixTimestamp - t) or "Closed")
+		local rows, done, need = {}, 0, 0
+		for n, s in STEPS do
+			local st = state(n)
+			if st == "done" then done += 1 else need += s.cost or 0 end
+			rows[n] = { value = n, left = n .. ". " .. s.name, right = st == "done" and "Done" or n == at and "Your step" or st == "now" and "Open" or "", color = st == "done" and GREEN or (st == "now" or n == at) and GOLD or nil, on = n == i }
+		end
+		stepPicks:Set(rows)
+		now:Set(pick ~= nil and pick ~= at)
+		doneInfo:Set(string.format("%d of %d", done, #STEPS))
+		mintInfo:Set(commas(mints()) .. " of " .. commas(need))
+
+		local title = string.format("Step %d, %s", i, step.name)
+		if todoSection.head.Text ~= title then todoSection.head.Text = title end
+		local list = {}
+		for n, words in step.todo do
+			local v, goal = progress(i, n)
+			list[n] = { value = n, left = words, right = v >= goal and "Done" or string.format("%s of %s", commas(v), commas(goal)), color = v >= goal and GREEN or GOLD, on = focus ~= nil and focus.step == i and focus.n == n }
+		end
+		todo:Set(list)
+		how:Set(step.how)
+		local g = E.now
+		leadText:Set({ g and (g.name and g.name .. ". " or "") .. (g.say or "") .. (g.gap and ". " .. commas(g.gap) .. " studs away." or ".") or cfg.questGuide and "Paused while the guide in Quests is on." or "Turn on Guide me to see your next stop." })
+
+		local root = rootOf(player)
+		local spots = {}
+		for n, s in step.spots do
+			local p = place(s)
+			local gap = p and root and (root.Position - p).Magnitude
+			spots[n] = { value = n, left = s[1], on = E.target == s, color = E.target == s and E.arrow.color or nil,
+				right = not p and "Not loaded" or E.target == s and "Arrow on" or (A.barred(p) or gap and gap < 60) and "Arrow" or "Teleport" }
+		end
+		spotPicks:Set(spots)
+
+		local sky, cycle = RS.world.weather.Value, RS.world.cycle.Value
+		local fishes = {}
+		for n, name in step.fish or {} do
+			local f = FishLib[name]
+			if f then
+				local w = f.Weather and f.Weather[1]
+				local when = f.FavouriteTime
+				local good = (not w or w == "None" or w == sky) and (not when or when == cycle)
+				local bait = f.FavouriteBait
+				table.insert(fishes, { value = name, left = name .. (bait and ", " .. bait or ""), color = good and GREEN or nil,
+					right = good and "Good now" or (w and w ~= "None" and w or "Any sky") .. (when and ", " .. when:lower() or "") })
+			end
+		end
+		fishPicks:Set(fishes)
+	end
+	E.refresh = refresh
+	function E.pick(i)
+		pick = i
+		refresh()
+	end
+
+	table.insert(conns, RunService.RenderStepped:Connect(function()
+		local t = E.arrow
+		if not t.best or not t.gui or not t.gui.Enabled then
+			for _, r in E.rings or {} do
+				if r.frame.Visible then r.frame.Visible = false end
+			end
+			return
+		end
+		wake()
+		aimArrow(t)
+		local at, wide = t.label.Position, workspace.CurrentCamera.ViewportSize.X
+		t.label.Position = UDim2.fromOffset(math.clamp(at.X.Offset, 156, wide - 156), at.Y.Offset)
+		-- Three rings spread from the arrow after a ping.
+		local age = os.clock() - (E.pingAt or -10)
+		for n, r in E.rings do
+			local x = (age - (n - 1) * 0.35) / 0.9
+			r.frame.Visible = x > 0 and x < 1
+			if r.frame.Visible then
+				r.frame.Position, r.frame.Size = t.arrow.Position, UDim2.fromOffset(40 + 160 * x, 40 + 160 * x)
+				r.line.Transparency = x
+			end
+		end
+	end))
+	task.spawn(function()
+		while A.alive do
+			wake()
+			local ok, e = pcall(function()
+				drawArrow()
+				if ui.window.Visible and ui.current == tab then refresh() end
+			end)
+			if not ok and E.err ~= e then
+				E.err = e
+				log("events tab error", e)
+			end
+			task.wait(0.5)
+		end
+	end)
+	local ok, e = pcall(A.buildSides, E)
+	if not ok then log("side quests did not load", e) end
+	function A.stopEvents()
+		E.arrow.best = nil
+		if E.arrow.gui then E.arrow.gui:Destroy() end
+	end
+end
+A.buildEvents()
+
+---------------------------------------------------------------- quests
+
+-- Arrow, light beam, highlight and ping rings for one spot.
+function A.marker(color)
+	local t = { color = color }
+	buildBest(t)
+	t.glow.FillTransparency = 0.6
+	t.label.Size, t.label.AnchorPoint, t.label.TextWrapped = UDim2.fromOffset(300, 74), Vector2.new(0.5, 0.74), true
+	t.label.TextYAlignment = Enum.TextYAlignment.Bottom
+	local beam = Instance.new("CylinderHandleAdornment")
+	beam.Adornee, beam.AlwaysOnTop, beam.ZIndex, beam.Height = workspace.Terrain, true, 0, 400
+	beam.Color3, beam.Transparency, beam.Visible = color, 0.55, false
+	beam.Parent = t.gui
+	local rings = {}
+	for n = 1, 3 do
+		local ring, line, round = Instance.new("Frame"), Instance.new("UIStroke"), Instance.new("UICorner")
+		ring.BackgroundTransparency, ring.AnchorPoint, ring.Visible = 1, Vector2.new(0.5, 0.5), false
+		line.Color, line.Thickness, line.Parent = color, 4, ring
+		round.CornerRadius, round.Parent = UDim.new(1, 0), ring
+		ring.Parent = t.gui
+		rings[n] = { frame = ring, line = line }
+	end
+	local sound = Instance.new("Sound")
+	sound.SoundId, sound.Volume, sound.Parent = "rbxasset://sounds/electronicpingshort.wav", 0.6, t.gui
+
+	function t.Show(p, words, model, gap)
+		t.best = { box = { Position = p, Size = Vector3.new(0, 5, 0), Parent = workspace } }
+		t.label.Text = words
+		t.glow.Adornee = model
+		t.glow.Enabled, t.gui.Enabled = model ~= nil, true
+		beam.CFrame = CFrame.new(p + Vector3.new(0, 200, 0)) * CFrame.Angles(math.pi / 2, 0, 0)
+		beam.Radius = math.clamp(gap / 250, 0.5, 12)
+		beam.Visible = gap > 60
+	end
+	function t.Hide()
+		t.best = nil
+		hideBest(t)
+		beam.Visible = false
+	end
+	function t.Ping(loud)
+		t.pingAt = os.clock()
+		if loud then game:GetService("SoundService"):PlayLocalSound(sound) end
+	end
+	table.insert(conns, RunService.RenderStepped:Connect(function()
+		if not t.best or not t.gui.Enabled then
+			for _, r in rings do
+				if r.frame.Visible then r.frame.Visible = false end
+			end
+			return
+		end
+		wake()
+		aimArrow(t)
+		local at, wide = t.label.Position, workspace.CurrentCamera.ViewportSize.X
+		t.label.Position = UDim2.fromOffset(math.clamp(at.X.Offset, 156, wide - 156), at.Y.Offset)
+		local age = os.clock() - (t.pingAt or -10)
+		for n, r in rings do
+			local x = (age - (n - 1) * 0.35) / 0.9
+			r.frame.Visible = x > 0 and x < 1
+			if r.frame.Visible then
+				r.frame.Position, r.frame.Size = t.arrow.Position, UDim2.fromOffset(40 + 160 * x, 40 + 160 * x)
+				r.line.Transparency = x
+			end
+		end
+	end))
+	return t
+end
+
+-- The Trident Striker ritual. Every step reads its progress from the game.
+function A.buildQuests()
+	local V = Vector3.new
+	local GUN, RELIC, AREA, PRICE = "Trident Striker", "Enchant Relic", "Desolate Deep", 175000
+	local GREEN, GOLD = Color3.fromRGB(80, 255, 130), Color3.fromRGB(255, 214, 90)
+	local Q = { lit = {}, steady = {}, offered = {}, was = {}, off = {} }
+	A.quest = Q
+
+	local merlin = { "Merlin, sells Enchant Relics", V(-949.9, 222.3, -990.9) }
+	local gunShop = { "Harpoon guns, Roslit Bay", V(-1479, 133, 791) }
+	local cageShop = { "Crab cages, Desolate Deep", V(-1647.6, -214.5, -2841) }
+	local strongShop = { "Reinforced Crab Cages, Boreal Pines", V(21906.7, 135.1, 4159.2) }
+	local crates = { "Bait Crates, Roslit Bay", V(-1467.6, 131.6, 670.2) }
+	local STOCK = 20
+	local room = { "Ritual room", V(-1478, -226, -2345) }
+	local pit = { "Desolate Deep water", V(-1560.6, -239.5, -2825.1), cave = AREA }
+	local striker = { "Trident Striker, in the vault", V(-1765, -400, -2162.7), vault = true }
+	-- Carvings by the game's own number: where it is, and open ground with a clear shot at it.
+	local CARVINGS = {
+		{ V(-1515.9, -219.2, -2340.6), V(-1510, -226, -2330) },
+		{ V(-1510.8, -195.1, -2296.8), V(-1511, -211, -2292.5) },
+		{ V(-1513.8, -199.7, -2375.6), V(-1515, -217, -2375) },
+		{ V(-1460.6, -226, -2363.9), V(-1470, -226, -2355) },
+		{ V(-1438.4, -205.5, -2324.9), V(-1445, -215, -2315) },
+	}
+	local SPOT = {}
+	for n, c in CARVINGS do SPOT[n] = { "Carving " .. n, c[1], stand = c[2], carving = n } end
+	-- Only the three middle pedestals take a relic. Listed from left to right.
+	local PEDESTALS = { { "4", V(-1485.1, -224.9, -2329) }, { "1", V(-1477.1, -224.9, -2329.6) }, { "2", V(-1469.1, -224.9, -2328.3) } }
+
+	local STEPS = {
+		{ name = "Get your gear", spots = { gunShop, merlin }, how = {
+			"Any harpoon gun works for the ritual. The Steady Harpoon Gun costs 9,000 C$ in Roslit Bay.",
+			"You need 3 Enchant Relics. Merlin on Sunstone Island sells them, from level 30.",
+			"Keep 175,000 C$ for the Trident Striker. Relics you buy come on top.",
+		} },
+		{ name = "Finish the Desolate Deep bestiary", spots = { strongShop, crates, pit, cageShop }, how = {
+			"The pedestals refuse your relics until you found every fish here. Brine Pool fish do not count.",
+			"Click a missing fish below for its card.",
+			"A Sea Mine weighs at least 200 kg. The normal Crab Cage holds 100 kg, so it never gives one.",
+			"Use Reinforced Crab Cages, 1,000 C$ each. Equip Magnet bait before you place them. That gives about 1 in 10 per cage.",
+			"Magnets come out of Bait Crates, 120 C$ each. The arrow comes back when a cage is ready to claim.",
+		} },
+		{ name = "Enter the ritual room", spots = { room }, how = {
+			"Click Take me there. It teleports you into the room.",
+			"By foot: jump down the hole at -1510, -223, -2569 in the Desolate Deep.",
+		} },
+		{ name = "Light the five carvings", spots = SPOT, how = {
+			"Hold your harpoon gun and shoot the carving the arrow shows. A lit carving keeps glowing.",
+			"Unlit carvings flash for a moment at times. That does not count as lit.",
+			"Any order works. The arrow goes from 1 to 5.",
+			"Take me there puts you on ground with a clear shot. Stay until all five glow.",
+			"Other players in the room light the same carvings.",
+		} },
+		{ name = "Offer three Enchant Relics", spots = { room }, how = {
+			"The outer two pedestals go dark. Use the Offer prompt on the three in the middle.",
+			"Each one takes one Enchant Relic. If a prompt does nothing, hold the relic in your hand.",
+			"All pedestals dark? A carving is not lit. Go back to step 4.",
+		} },
+		{ name = "Buy the Trident Striker", spots = { striker }, how = {
+			"A staircase opens in the floor. Walk down into the dark and you reach the vault.",
+			"The Trident Striker floats in the middle of the vault. It costs 175,000 C$.",
+			"Buy it on this visit. No guide says how long the vault stays open.",
+			"Then equip it in your Equipment Bag, Harpoon Guns.",
+		} },
+	}
+
+	local hub = ui:Tab("Quests")
+	local tab = hub:Sub("How to get Trident Striker", "Trident Striker")
+	local list = hub:Section("Pick a guide"):Picks({ max = 1, empty = "", callback = function() ui:Select(tab) end })
+
+	local lead = tab:Section("Go here now")
+	local leadText = lead:Notes({ max = 1 })
+	lead:Button({ name = "Take me there", desc = "Teleports you to your next stop", text = "Go", callback = function() task.spawn(Q.take) end })
+	lead:Button({ name = "Ping it", desc = "Shows and sounds the spot again", text = "Ping", callback = function() Q.ping() end })
+	A.controls.questGuide = lead:Toggle({ name = "Guide me", desc = "Arrow and highlight. Pauses the Fischmas guide", value = cfg.questGuide, callback = bind("questGuide") })
+	local todoSection = tab:Section("To do")
+	local pick, refresh -- nil follows your current step
+	local now = todoSection:Action({ text = "My step", callback = function()
+		pick = nil
+		refresh()
+	end })
+	local todo = todoSection:Picks({ max = 3, empty = "", callback = function() end })
+	local how = tab:Section("How to do it"):Notes({ max = 5 })
+	local places = tab:Section("Places, click one to teleport or get an arrow")
+	local again = places:Action({ text = "Recheck", callback = function()
+		Q.lit, Q.steady = {}, {}
+		notify("Checking the carvings again")
+	end })
+	local spotPicks = places:Picks({ max = 5, empty = "", callback = function(n) task.spawn(Q.go, Q.shown, n) end })
+	local fishPicks = tab:Section("Fish you still need, click one for its card"):Picks({ max = 12, empty = "None", callback = function(name)
+		A.pickFish(name)
+		for _, t in ui.tabs do
+			if t.name == "Bestiary" then ui:Select(t) end
+		end
+	end })
+	local stepPicks = tab:Section("All steps, click one"):Picks({ max = #STEPS, empty = "", callback = function(i)
+		pick = i
+		tab.page.CanvasPosition = Vector2.zero
+		refresh()
+	end })
+
+	local function guns() return Data.PlayerDataReplicator:TryIndex({ "HarpoonGuns", "Owned" }) or {} end
+	local function relics()
+		local n = 0
+		for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+			if item.name == RELIC then n += item.sub and item.sub.Stack or 1 end
+		end
+		return n
+	end
+	local function coins()
+		local s = workspace:FindFirstChild("PlayerStats")
+		for _, name in { player.Name, "T", player.Name, "Stats", "coins" } do s = s and s:FindFirstChild(name) end
+		return s and s.Value or 0
+	end
+	local function stat(...)
+		local s = workspace:FindFirstChild("PlayerStats")
+		for _, name in { player.Name, "T", player.Name, "Stats", ... } do s = s and s:FindFirstChild(name) end
+		return s and s.Value
+	end
+	-- Cages that hold a fish: how many you carry, how many are placed, and one that is ready.
+	local function cagesFor(name)
+		local held, placed, ready = 0, 0, nil
+		for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+			if A.cageHolds(item.name, name) then held += item.sub and item.sub.Stack or 1 end
+		end
+		local folder = workspace.active:FindFirstChild("crabcages")
+		for _, m in folder and folder:GetChildren() or {} do
+			local prompt = m:FindFirstChildWhichIsA("ProximityPrompt", true)
+			if prompt and A.cageHolds(prompt.ObjectText, name) then
+				placed += 1
+				if prompt.Enabled and prompt.ActionText == "Claim" then ready = ready or m end
+			end
+		end
+		return held, placed, ready
+	end
+	Q.cagesFor = cagesFor
+	local function within(name)
+		local root = rootOf(player)
+		for _, z in root and workspace.zones.player:GetChildren() or {} do
+			if z.Name == name and z:IsA("BasePart") then
+				local l = z.CFrame:PointToObjectSpace(root.Position)
+				if math.abs(l.X) < z.Size.X / 2 and math.abs(l.Y) < z.Size.Y / 2 and math.abs(l.Z) < z.Size.Z / 2 then return true end
+			end
+		end
+		return false
+	end
+	local function temple()
+		local map = workspace.world.map:FindFirstChild(AREA)
+		return map and map:FindFirstChild("TridentTemple")
+	end
+	local function carving(n)
+		for _, t in CollectionService:GetTagged("TridentVaultTarget") do
+			if t:GetAttribute("TargetId") == n and t:IsDescendantOf(workspace) then return t end
+		end
+		return nil
+	end
+	local function pedestal(name)
+		local t = temple()
+		t = t and t:FindFirstChild("Interactive")
+		t = t and t:FindFirstChild("Pedestals")
+		return t and t:FindFirstChild(name)
+	end
+
+	-- Same ray the game uses to tell the server which carving you hit.
+	function Q.shot(who, dir, reach, _, _, from)
+		local room_, char = temple(), player.Character
+		if who ~= player.UserId or not room_ or not char or typeof(dir) ~= "Vector3" or type(reach) ~= "number" then return end
+		local params, skip = RaycastParams.new(), { char }
+		local has = typeof(from) == "Vector3"
+		from = has and from or workspace.CurrentCamera.CFrame.Position
+		for _ = 1, 4 do
+			params.FilterDescendantsInstances = skip
+			local hit = workspace:Raycast(from, dir * math.min(reach + (has and 2 or 24), 300), params)
+			if not hit then return end
+			local x = hit.Instance
+			while x and x ~= room_ and not (x.Name == "Target" and x:GetAttribute("TargetId")) do x = x.Parent end
+			if x and x ~= room_ then
+				local n = x:GetAttribute("TargetId")
+				if not Q.lit[n] then log("carving hit", n) end
+				Q.lit[n] = true
+				return
+			end
+			if hit.Instance.CanCollide then return end
+			table.insert(skip, hit.Instance)
+		end
+	end
+	local net = RS.packages.Net:FindFirstChild("RE/HarpoonGun/FireFx")
+	if net then
+		table.insert(conns, net.OnClientEvent:Connect(function(...)
+			wake()
+			Q.shot(...)
+		end))
+	end
+
+	-- Reads the room twice a second. An unlit carving flashes for about a second, a lit one stays on.
+	local function watch()
+		for n in CARVINGS do
+			local t = carving(n)
+			local glow = t and t:FindFirstChild("neon(invisible until hit)", true)
+			if glow then
+				Q.steady[n] = glow.Transparency < 0.6 and (Q.steady[n] or 0) + 1 or 0
+				if Q.steady[n] >= 6 then Q.lit[n] = true end
+			end
+		end
+		for n, p in PEDESTALS do
+			local m = pedestal(p[1])
+			local prompt = m and m:FindFirstChild("VaultOfferPrompt", true)
+			if prompt then
+				if prompt.Enabled then
+					Q.was[n], Q.off[n], Q.offered[n] = true, 0, nil
+				elseif Q.was[n] then
+					-- The prompts go off for a moment between offers, so three seconds count.
+					Q.off[n] = (Q.off[n] or 0) + 1
+					if Q.off[n] >= 6 then Q.offered[n] = true end
+				end
+			end
+		end
+	end
+	local function count(t)
+		local n = 0
+		for _ in t do n += 1 end
+		return n
+	end
+
+	-- Everything the steps need, read once per round.
+	local function read()
+		local s = { owned = guns()[GUN] ~= nil, gun = next(guns()) ~= nil, relics = relics(), coins = coins(), lit = count(Q.lit), offered = count(Q.offered) }
+		s.missing, s.left, s.all = A.missing(AREA)
+		s.open = player:GetAttribute("CanPurchaseTridentStriker") == true
+		s.ready = next(Q.was) ~= nil
+		s.inside = within("Trident Entrance") or within("Trident Vault")
+		if s.owned then s.step = #STEPS
+		elseif s.open or s.offered >= 3 then s.step = 6
+		elseif s.ready and s.left == 0 then s.step = 5
+		elseif not s.gun or s.relics < 3 or s.coins < PRICE then s.step = 1
+		elseif s.left > 0 then s.step = 2
+		elseif s.lit >= #CARVINGS then s.step = 5
+		elseif not s.inside then s.step = 3
+		else s.step = 4 end
+		return s
+	end
+	Q.read = read
+
+	-- { left text, count, goal } for each objective.
+	local function goals(i, s)
+		if i == 1 then return { { "Own a harpoon gun", s.gun and 1 or 0, 1 }, { "Enchant Relics", math.min(s.relics, 3), 3 }, { "C$ for the gun", math.min(s.coins, PRICE), PRICE } } end
+		if i == 2 then
+			local rows = { { "Desolate Deep fish found", s.all - s.left, s.all } }
+			if s.missing["Sea Mine"] then
+				local held, placed = cagesFor("Sea Mine")
+				rows[2] = { "Reinforced cages, held or placed", math.min(held + placed, STOCK), STOCK }
+				rows[3] = { "Magnet bait", math.min(stat("bait", "bait_Magnet") or 0, STOCK), STOCK }
+			end
+			return rows
+		end
+		if i == 3 then return { { "Stand in the ritual room", (s.inside or s.step > 3) and 1 or 0, 1 } } end
+		if i == 4 then return { { "Carvings lit, any order", s.step > 4 and 5 or s.lit, 5 } } end
+		if i == 5 then return { { "Relics offered", s.step > 5 and 3 or s.offered, 3 } } end
+		return { { "Buy the Trident Striker", s.owned and 1 or 0, 1 } }
+	end
+
+	-- Where you go right now: { name, say, pos, model, stand }. quiet = stay here, so no arrow.
+	local function nextStop(s)
+		if Q.target then
+			local t = Q.target
+			return { name = t[1], say = t.carving and "Shoot it with your harpoon gun" or "You picked this place", pos = t[2], stand = t.stand, model = t.carving and carving(t.carving), manual = true }
+		end
+		if s.owned then return { say = "You own the Trident Striker. Equip it in your Equipment Bag, Harpoon Guns", quiet = true } end
+		if s.step == 1 then
+			if not s.gun then return { name = gunShop[1], say = "Buy the Steady Harpoon Gun, 9,000 C$", pos = gunShop[2] } end
+			if s.relics < 3 then return { name = merlin[1], say = "Buy " .. 3 - s.relics .. " Enchant Relic" .. (s.relics == 2 and "" or "s"), pos = merlin[2] } end
+			return { say = "Earn " .. commas(PRICE - s.coins) .. " C$ more. Sell your fish", quiet = true }
+		elseif s.step == 2 then
+			local cage
+			for name in s.missing do
+				if A.cageOnly(name) then cage = name else
+					local w = A.whereTo(name)
+					if w and w.here then return { name = name, say = "Cast into the water around you. " .. w.best, quiet = true } end
+					return { name = name, say = "Cast into the Desolate Deep water", pos = w and w.pos or pit[2], cave = AREA }
+				end
+			end
+			local held, placed, ready = cagesFor(cage)
+			if ready then return { name = "Crab cage", say = "Ready, claim it", pos = ready:GetPivot().Position, model = ready } end
+			local root = rootOf(player)
+			local function at(t) return root ~= nil and (root.Position - t[2]).Magnitude < 60 end
+			local light = A.cageHolds("Crab Cage", cage)
+			local shop = light and cageShop or strongShop
+			if held + placed == 0 or at(shop) and held < STOCK then
+				return { name = shop[1], say = "Buy about " .. STOCK .. " for the " .. cage .. (light and "" or ", 1,000 C$ each"), pos = shop[2] }
+			end
+			if held > 0 then
+				local bait = FishLib[cage].FavouriteBait
+				local magnets = bait == "Magnet"
+				local n = magnets and stat("bait", "bait_Magnet") or 0
+				if magnets and (n == 0 or at(crates) and n < STOCK) then return { name = crates[1], say = "Buy and open crates until you have about " .. STOCK .. " Magnets", pos = crates[2] } end
+				if magnets and stat("bait") ~= bait then return { say = "Equip Magnet bait in your Equipment Bag, then place your cages", quiet = true } end
+				return { name = pit[1], say = "Hold a cage and place it in the water here", pos = pit[2], cave = AREA, quiet = root ~= nil and (root.Position - pit[2]).Magnitude < 250 }
+			end
+			return { name = cage, say = "Wait for your cages. The arrow comes back when one is ready", quiet = true }
+		elseif s.step == 3 then
+			return { name = room[1], say = "Click Take me there in the menu", pos = room[2] }
+		elseif s.step == 4 then
+			for n, t in SPOT do
+				if not Q.lit[n] then
+					local gun = HarpoonGuns[Data.PlayerDataReplicator:TryIndex({ "HarpoonGuns", "Equipped" })]
+					local root = rootOf(player)
+					local far = gun and gun.Range and root and (root.Position - t[2]).Magnitude > gun.Range
+					return { name = t[1] .. " of 5", say = far and "Get closer, your gun reaches " .. gun.Range .. " studs" or "Shoot it with your harpoon gun", pos = t[2], stand = t.stand, model = carving(n) }
+				end
+			end
+		elseif s.step == 5 then
+			for n, p in PEDESTALS do
+				local m = pedestal(p[1])
+				local prompt = m and m:FindFirstChild("VaultOfferPrompt", true)
+				if prompt and prompt.Enabled then return { name = "Pedestal " .. n .. " of 3", say = "Offer one Enchant Relic", pos = p[2], model = m } end
+			end
+			return { name = "Pedestals", say = s.offered > 0 and "Wait for the next pedestal" or "Wait for them to light up", pos = PEDESTALS[2][2], model = pedestal("1") }
+		end
+		if within("Trident Vault") then return { name = GUN, say = "Buy it, 175,000 C$", pos = striker[2], model = workspace.world.interactables:FindFirstChild(GUN) } end
+		return { name = "Staircase", say = "Walk down into the dark, it leads to the vault", pos = V(-1479.5, -240, -2330) }
+	end
+
+	function Q.ping(quiet)
+		wake()
+		local g = Q.now
+		if not cfg.questGuide and not quiet then
+			A.controls.questGuide:Set(true)
+			return
+		end
+		if not g then return end
+		if Q.mark and g.pos and not g.quiet then Q.mark.Ping(not quiet or cfg.eventPing) end
+		notify(g.name and g.name .. ". " .. g.say or g.say)
+	end
+
+	Q.nextStop = nextStop
+	local function trip(p, name, cave)
+		local root = rootOf(player)
+		if not root then return notify("Wait until you respawn") end
+		if guarded(root.Position) then return notify("The game guards this area. Leave it first") end
+		if (root.Position - p).Magnitude < 12 then return Q.ping() end
+		if cave and (root.Position - p).Magnitude > 600 then return A.cave(cave) end
+		return A.toPoint(p, name)
+	end
+	function Q.take()
+		wake()
+		local g = Q.now or nextStop(read())
+		if not g.pos or g.quiet then return notify(g.say) end
+		return trip(g.stand or g.pos, g.name, g.cave)
+	end
+	function Q.go(i, n)
+		wake()
+		local t, root = STEPS[i].spots[n], rootOf(player)
+		if Q.target == t then
+			Q.target = nil
+			return
+		end
+		if not root then return notify("Wait until you respawn") end
+		if t.vault and read().step < 6 then return notify("Finish the ritual first") end
+		if (root.Position - t[2]).Magnitude < 60 then
+			Q.target = t
+			if not cfg.questGuide then A.controls.questGuide:Set(true) end
+			return notify("Arrow on, you are close")
+		end
+		Q.target = nil
+		return trip(t.stand or t[2], t[1], t.cave)
+	end
+
+	local function draw(s)
+		local g, root = nextStop(s), rootOf(player)
+		Q.now = g
+		g.gap = g.pos and root and (root.Position - g.pos).Magnitude
+		if s.owned and cfg.questGuide then
+			A.controls.questGuide:Set(false)
+			notify(g.say)
+		end
+		if g.manual and g.gap and (g.gap < 9 or Q.target.carving and Q.lit[Q.target.carving]) then
+			Q.target = nil
+			return
+		end
+		if not cfg.questGuide or not g.gap or g.quiet then
+			if Q.mark then Q.mark.Hide() end
+		else
+			Q.mark = Q.mark or A.marker(Color3.fromRGB(255, 188, 53))
+			Q.mark.Show(g.pos, string.format("%s\n%s\n%s studs", g.name, g.say, commas(g.gap)), g.model, g.gap)
+		end
+		local key = s.step .. "/" .. tostring(g.name) .. "/" .. tostring(g.quiet)
+		if cfg.questGuide and Q.key ~= key then Q.ping(true) end
+		Q.key = cfg.questGuide and key or nil
+	end
+
+	function refresh(s)
+		s = s or Q.state
+		if not s then return end
+		local i = pick or s.step
+		Q.shown = i
+		list:Set({ { value = 1, left = "How to get Trident Striker", right = s.owned and "Done" or string.format("Step %d of %d", s.step, #STEPS), color = s.owned and GREEN or GOLD } })
+		local step = STEPS[i]
+		local title = string.format("Step %d, %s", i, step.name)
+		if todoSection.head.Text ~= title then todoSection.head.Text = title end
+		now:Set(pick ~= nil and pick ~= s.step)
+		again:Set(i == 4 and s.lit > 0)
+		local rows = {}
+		for n, o in goals(i, s) do
+			rows[n] = { value = n, left = o[1], right = o[2] >= o[3] and "Done" or string.format("%s of %s", commas(o[2]), commas(o[3])), color = o[2] >= o[3] and GREEN or GOLD }
+		end
+		todo:Set(rows)
+		how:Set(step.how)
+		local g = Q.now
+		leadText:Set({ g and (g.name and g.name .. ". " or "") .. g.say .. (g.gap and not g.quiet and ". " .. commas(g.gap) .. " studs away." or ".") or "" })
+
+		local root, spots = rootOf(player), {}
+		for n, t in step.spots do
+			local lit = t.carving and Q.lit[t.carving]
+			local close = root and (root.Position - t[2]).Magnitude < 60
+			spots[n] = { value = n, left = t[1], on = Q.target == t, color = lit and GREEN or t.carving and GOLD or nil,
+				right = lit and "Lit" or Q.target == t and "Arrow on" or t.vault and s.step < 6 and "After the ritual" or close and "Arrow" or "Teleport" }
+		end
+		spotPicks:Set(spots)
+		local names, fishes = {}, {}
+		for name in s.missing do table.insert(names, name) end
+		table.sort(names)
+		for _, name in names do table.insert(fishes, { value = name, left = name, right = A.cageOnly(name) and (A.cageHolds("Crab Cage", name) and "Crab cage" or "Reinforced cage") or "Rod", color = GOLD }) end
+		fishPicks:Set(fishes)
+		local all = {}
+		for n, x in STEPS do
+			local done = s.owned or n < s.step or n == 4 and s.lit >= #CARVINGS
+			all[n] = { value = n, left = n .. ". " .. x.name, right = done and "Done" or n == s.step and "Your step" or "", color = done and GREEN or n == s.step and GOLD or nil, on = n == i }
+		end
+		stepPicks:Set(all)
+	end
+	Q.refresh = refresh
+	function Q.pick(i)
+		pick = i
+		refresh()
+	end
+
+	task.spawn(function()
+		while A.alive do
+			wake()
+			local ok, e = pcall(function()
+				watch()
+				local seen = ui.window.Visible and (ui.current == tab or ui.current == hub)
+				if cfg.questGuide or seen or not Q.state then
+					Q.state = read()
+					draw(Q.state)
+					if seen then refresh() end
+				elseif Q.mark then
+					Q.mark.Hide()
+				end
+			end)
+			if not ok and Q.err ~= e then
+				Q.err = e
+				log("quests tab error", e)
+			end
+			task.wait(0.5)
+		end
+	end)
+	function A.stopQuests()
+		if Q.mark then
+			Q.mark.best = nil
+			Q.mark.gui:Destroy()
+		end
+	end
+end
+A.buildQuests()
+
+local stats = ui:Tab("Stats")
+local session = stats:Section("This session")
+local sCaught = session:Info({ name = "Caught", value = "0" })
+local sPerfect = session:Info({ name = "Perfect catches", value = "0%" })
+local sRate = session:Info({ name = "Fish per hour", value = "0" })
+local sShake = session:Info({ name = "Average shake", value = "0s" })
+local sReel = session:Info({ name = "Average reel", value = "0s" })
+local recent = stats:Section("Recent catches"):List({ max = 8, empty = "Your next catch shows up here" })
+
+local settings = ui:Tab("Settings")
+local menu = settings:Section("Menu")
+A.controls.key = menu:Keybind({ name = "Menu key", desc = "Shows and hides this menu", value = cfg.key, callback = bind("key", function(v)
+	ui.key = v
+	ui:_bind()
+end) })
+A.controls.size = menu:Choice({ name = "Menu size", options = { "Small", "Normal", "Large" }, value = cfg.size, callback = bind("size", function(v) ui:SetSize(v) end) })
+-- The button is made again when the game's screen text returns, so the target follows the current one.
+do
+	local spot = ui:_target(ui.window, pressSell, nil, 3)
+	spot.always = true
+	spot.obj = setmetatable({}, { __index = function(_, k)
+		local b = sellButton
+		if k == "FindFirstAncestorWhichIsA" then return function() return nil end end
+		if k == "GetFullName" then return function() return "FischWorth.SellAll" end end
+		return b and b[k]
+	end })
+	spot.shown = function() return sellButton ~= nil and worthGui.Enabled and sellButton.Visible end
+end
+local screen = settings:Section("Screen")
+A.controls.sellButton = screen:Toggle({ name = "Sell all button", desc = "Sells everything but favourites at the nearest merchant", value = cfg.sellButton, callback = bind("sellButton", showWorth) })
+A.controls.worth = screen:Toggle({ name = "Inventory worth", desc = "Shows what your fish sell for, beside your money", value = cfg.worth, callback = bind("worth", showWorth) })
+A.controls.mintWorth = screen:Toggle({ name = "Peppermint worth", desc = "Shows about how many Peppermints your event fish are worth", value = cfg.mintWorth, callback = bind("mintWorth", showWorth) })
+local script_ = settings:Section("Script")
+A.controls.log = script_:Toggle({ name = "Console log", desc = "Prints shake and reel results in Graft", value = cfg.log, callback = bind("log") })
+A.controls.unload = script_:Button({ name = "Unload", desc = "Stops everything and removes the menu", text = "Unload", callback = function() A.unload() end })
+
+local S = { caught = 0, perfect = 0, reels = 0, reelTime = 0, first = nil }
+A.stats = S
+function A.onCatch(rec)
+	S.first = S.first or os.clock() - rec.time - (A.lastShake or 0)
+	if not rec.harpoon then
+		S.reels += 1
+		S.reelTime += rec.time
+	end
+	if rec.won then
+		S.caught += 1
+		if rec.perfect then S.perfect += 1 end
+	end
+	recent:Push(tostring(rec.fish), string.format("%s, %.1fs", not rec.won and "lost" or rec.perfect and "perfect" or "caught", rec.time))
+end
+
+local nextDraw = 0
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	wake()
+	if os.clock() < nextDraw then return end
+	nextDraw = os.clock() + 0.2
+	showWorth()
+	local root = player.Character and player.Character.PrimaryPart
+	if root and ui.window.Visible and ui.current == mapTab then
+		local map, r = A.controls.map, A.controls.map.hover
+		map:You(root.Position.X, root.Position.Z)
+		if map.view then
+			map:Note("Click a spot to go there")
+		elseif r then
+			map:Note(string.format("%s, %d studs", r.name, (Vector3.new(r.x, 0, r.z) - root.Position * Vector3.new(1, 0, 1)).Magnitude))
+		else
+			map:Note("Click a region for its dock")
+		end
+	end
+	if A.selling then
+		ui:SetStatus("Selling", true)
+	elseif A.travelling then
+		ui:SetStatus("Teleporting", true)
+	elseif A.pull and A.pull.active then
+		ui:SetStatus("Pulling", true)
+	elseif A.hunting then
+		ui:SetStatus(A.hunting.note, true)
+	elseif A.reel then
+		ui:SetStatus("Reeling", true)
+	elseif A.breathing then
+		ui:SetStatus("Refilling air", true)
+	elseif shakeGui then
+		ui:SetStatus("Shaking", true)
+	elseif A.charging then
+		ui:SetStatus("Casting", true)
+	elseif cfg.cast and A.noRod then
+		ui:SetStatus("Hold your rod", false)
+	else
+		ui:SetStatus("Waiting for a cast", false)
+	end
+	if not ui.window.Visible or ui.current ~= stats then return end
+	sCaught:Set(tostring(S.caught))
+	sPerfect:Set(string.format("%.0f%%", S.caught > 0 and S.perfect / S.caught * 100 or 0))
+	local hours = S.first and (os.clock() - S.first) / 3600 or 0
+	sRate:Set(hours > 0 and string.format("%.0f", S.caught / hours) or "0")
+	local sum = 0
+	for _, t in A.shakePhases do sum += t end
+	sShake:Set(string.format("%.1fs", #A.shakePhases > 0 and sum / #A.shakePhases or 0))
+	sReel:Set(string.format("%.1fs", S.reels > 0 and S.reelTime / S.reels or 0))
+end))
+
+function A.unload()
+	if not A.alive then return end
+	A.alive = false
+	-- Without this you would be left in open water.
+	if A.hunting and A.hunting.home then pcall(function() player.Character:PivotTo(A.hunting.home()) end) end
+	A.hold, A.forceCast = nil, false
+	if A.charging and castState then castState.mb1down = false end
+	for _, c in conns do pcall(function() c:Disconnect() end) end
+	mouseBack()
+	for model in marks do clearMark(model) end
+	if markHost then markHost:Destroy() end
+	if rawget(ShakeTrove, "Connect") == watchConnect then rawset(ShakeTrove, "Connect", nil) end
+	player:SetAttribute("MinigameSpeedMulti", baseSpeed)
+	A.stopLooks()
+	if A.stopEvents then A.stopEvents() end
+	if A.stopQuests then A.stopQuests() end
+	hideZones()
+	hideWorth()
+	pcall(endSwim)
+	A.thaw(false)
+	for _, t in tops do
+		t.best = nil
+		if t.gui then t.gui:Destroy() end
+	end
+	guide.best = nil
+	if guide.gui then guide.gui:Destroy() end
+	syncSolids()
+	ui:Destroy()
+	log("unloaded")
+end
+
+ui:Notify(cfg.key:gsub("(%l)(%u)", "%1 %2") .. " opens and closes the menu", 4)
+log("loaded. MinigameSpeedMulti was", tostring(baseSpeed))
