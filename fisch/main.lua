@@ -3734,6 +3734,16 @@ do
 		end
 		return best, need
 	end
+	-- The rod you have equipped. The CurrentRod attribute stays empty after a join until the rod is taken out once, the stats always have it.
+	function A.rodName()
+		local all = workspace:FindFirstChild("PlayerStats")
+		local mine = all and all:FindFirstChild(player.Name)
+		local stats = mine and mine:FindFirstChild("Stats", true)
+		local rod = stats and stats:FindFirstChild("rod")
+		local name = rod and rod.Value
+		if type(name) == "string" and Rods[name] then return name end
+		return player:GetAttribute("CurrentRod")
+	end
 	-- Swaps to the best rod for these fish in the water around you. Never while a line is out.
 	function A.useBestRod(set)
 		local char, root = player.Character, player.Character and player.Character.PrimaryPart
@@ -3763,7 +3773,7 @@ do
 		if not near then return false end
 		local best, need = A.bestRod(waters, kg)
 		if not best then best, need = A.bestRod({ near }, kg) end
-		local now = player:GetAttribute("CurrentRod")
+		local now = A.rodName()
 		if not best then
 			notify(need > 0 and string.format("%s needs a rod with %d durability", near, need) or "None of your rods works in " .. near)
 			return false
@@ -3775,8 +3785,9 @@ do
 		pcall(function() equipCall:InvokeServer(best) end)
 		player:SetAttribute("RodEquipInProgress", false)
 		local t0 = os.clock()
-		while player:GetAttribute("CurrentRod") ~= best and os.clock() - t0 < 3 do task.wait(0.1) end
-		local done = player:GetAttribute("CurrentRod") == best
+		local function swapped() return A.rodName() == best and (char:FindFirstChild(best) or player.Backpack:FindFirstChild(best)) ~= nil end
+		while not swapped() and os.clock() - t0 < 3 do task.wait(0.1) end
+		local done = swapped()
 		log("best rod", best, "for", table.concat(waters, ", "), done and "equipped" or "refused")
 		if not done then return false end
 		notify("Equipped " .. best)
@@ -3809,7 +3820,7 @@ do
 
 		local cage = A.cageOnly(name)
 		-- The game never lets a rod catch a fish whose lightest weight is above the rod's limit.
-		local rod = Rods[player:GetAttribute("CurrentRod")]
+		local rod = Rods[A.rodName()]
 		if not cage and rod and tonumber(rod.Strength) and f.WeightPool and f.WeightPool[1] / 10 > rod.Strength and not (cfg.bestRod and holds(f.WeightPool[1] / 10)) then
 			out.best = string.format("Your rod holds %s kg, this needs %s kg", commas(rod.Strength), commas(f.WeightPool[1] / 10))
 			out.weak = true
@@ -3917,7 +3928,7 @@ do
 			h.note = "Going back to fish"
 			goHome(h)
 		end
-		local name = player:GetAttribute("CurrentRod")
+		local name = A.rodName()
 		local rod = name and (h.char:FindFirstChild(name) or player.Backpack:FindFirstChild(name))
 		if not rod then
 			h.note = "Looking for fish"
@@ -5811,8 +5822,21 @@ function A.buildEase()
 	end
 	E.odds = odds
 
+	-- What the server says when it turns your casts down in a water, or nil when you are free to fish there.
+	function A.locked(water)
+		local check = Pools[water] and Pools[water].CustomCondition
+		if type(check) ~= "function" then return nil end
+		local stats = workspace:FindFirstChild("PlayerStats") and workspace.PlayerStats:FindFirstChild(player.Name)
+		stats = stats and stats:FindFirstChild("T") and stats.T:FindFirstChild(player.Name)
+		-- The game keeps your save one level deeper than the copy it sends you.
+		local ok, free, why = pcall(check, player, { Data = { NewFormat = Data.PlayerDataReplicator.Data } }, stats)
+		if not ok or free then return nil end
+		return (tostring(why or "This water is locked"):gsub("<.->", ""))
+	end
+
 	function E.build()
 		local seen, homes, slice = {}, {}, os.clock()
+		local shut, lock = {}, {} -- waters the server keeps closed for you, and the fish in them
 		local function rest()
 			if os.clock() - slice > 0.004 then
 				task.wait()
@@ -5859,6 +5883,11 @@ function A.buildEase()
 				for _, water in homes[from or name] or {} do steady = steady or not passing(water) end
 				for _, water in homes[from or name] or {} do
 					if steady and passing(water) then continue end
+					if shut[water] == nil then shut[water] = A.locked(water) or false end
+					if shut[water] then
+						lock[name] = true
+						continue
+					end
 					local fixed = boxes[water] or word and water:find(word, 1, true) or water:find("Ocean", 1, true)
 					if not Pools[water].IsHunt and fixed then
 						local p = chance(water, from or name)
@@ -5882,6 +5911,8 @@ function A.buildEase()
 				local p = best[name]
 				if p then
 					fish[name] = { time = CAST / p }
+				elseif lock[name] then
+					fish[name] = { why = "Locked water" }
 				elseif caged[name] or A.cageOnly(name) then
 					fish[name] = { why = "Crab cage" }
 				elseif homes[name] then
@@ -6100,8 +6131,13 @@ function A.buildTour()
 		end
 		log("auto complete", area, water, "spots", #spots, "waters", parts)
 		if #spots == 0 then return "no spot" end
-		local t0 = os.clock()
+		local t0, refused = os.clock(), 0
 		for _, s in spots do
+			-- Two places with nothing but empty casts, so the server does not want you in this water.
+			if refused >= 2 then
+				lineIn()
+				return "refused"
+			end
 			if T.stop or T.hurt or left(set) == 0 or os.clock() - t0 > seconds then break end
 			if not lineIn() then return "line stuck" end
 			local char, hum = player.Character, player.Character and player.Character:FindFirstChildOfClass("Humanoid")
@@ -6116,9 +6152,16 @@ function A.buildTour()
 				continue
 			end
 			A.useBestRod(set)
-			local name = player:GetAttribute("CurrentRod")
-			local rod = name and (char:FindFirstChild(name) or player.Backpack:FindFirstChild(name))
-			if not rod then return "no rod" end
+			local name, rod = A.rodName(), nil
+			for _ = 1, 30 do
+				rod = name and (char:FindFirstChild(name) or player.Backpack:FindFirstChild(name))
+				if rod then break end
+				task.wait(0.1)
+			end
+			if not rod then
+				T.stop = "Auto complete stopped, your rod is not in your bag"
+				return "no rod"
+			end
 			if rod.Parent ~= char then
 				hum:UnequipTools()
 				hum:EquipTool(rod)
@@ -6146,6 +6189,7 @@ function A.buildTour()
 					local bobber = tool:FindFirstChild("bobber")
 					log("auto complete, 5 casts without a fish from", tostring(root.Position), "bobber", bobber and tostring(bobber.Position) or "none")
 					good = 0
+					refused += 1
 					break
 				end
 				if state.Value <= READY then
