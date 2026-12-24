@@ -5706,13 +5706,318 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 	if shown then updateFinder(by) end
 end))
 
-do
+-- How long each area's bestiary still takes you. It uses the game's own catch odds with your best rod for each water.
+function A.buildEase()
+	local RSL = RS.shared.modules.library
+	local Bestiary = require(RS.shared.modules.Bestiary)
+	local Pools, CrabPools = require(RSL.fish.zones), require(RSL.fish.zones.crabzone)
+	local Places, RodInfo = require(RSL.locations), require(RSL.rods)
+	local RodEnchants = require(RSL.rods.enchants)
+	local Groups = require(RSL.rarities).OrderedChanceGroups
+	local CAST = 7 -- seconds from one cast to the next
+	local QUICK = 20 * 60 -- a fish that takes longer than this is not an easy one
+	local E = { list = {}, fish = {}, ready = false }
+	A.ease = E
+
+	-- Chance per cast of every fish in a water, without bait. Nil when none of your rods works there.
+	local function odds(water)
+		local z = Pools[water]
+		local rod = A.bestRod({ water }, 0)
+		if not rod then return nil end
+		local ok, stats = pcall(function() return Fishing:GetRodStats(player, rod) end)
+		local ok2, boosts = pcall(function() return RodEnchants:GetStatBoostsForPlayer(player, rod) end)
+		if not ok or type(stats) ~= "table" then stats = RodInfo[rod] end
+		local luck = (tonumber(stats.Luck) or 0) + (ok2 and type(boosts) == "table" and tonumber(boosts.Luck) or 0)
+		local strength = tonumber(stats.Strength) or math.huge
+		local sums, fits, spare = {}, {}, 0
+		for i = #Groups, 1, -1 do
+			local g = Groups[i]
+			local base = g.BaseChance * (z.RarityBaseChanceBoosts and z.RarityBaseChanceBoosts[g.Name] or 1)
+				+ luck / 100 * g.LuckFactor * (z.RarityLuckFactorBoosts and z.RarityLuckFactorBoosts[g.Name] or 1)
+			local sum = 0
+			for _, name in z.Pool do
+				local f = FishLib[name]
+				local chance = f and tonumber(f.Chance) or 0
+				if chance > 0 and not f.StrictZoneChance and (f.ChanceGroup or Rarities[f.Rarity] and Rarities[f.Rarity].ChanceGroup) == g.Name
+					and strength >= f.WeightPool[1] / 10 and (tonumber(f.BlockPassiveCapture) or 0) <= 5 and not (f.BlockRods and table.find(f.BlockRods, rod)) then
+					sum += chance
+					fits[name] = { i, chance }
+				end
+			end
+			-- A rarity with no fish here hands its share to the next one down.
+			if sum > 0 then
+				sums[i] = { sum, math.max(base, 0) + spare }
+				spare = 0
+			else
+				spare += base
+			end
+		end
+		if spare > 0 and sums[2] then sums[2][2] += spare end
+		local weight, total = {}, 0
+		for name, at in fits do
+			local f, s = FishLib[name], sums[at[1]]
+			local w = math.max(at[2] / (f.FinalChanceDivisor or 1) / s[1] * s[2], at[2] / 2000)
+			-- Half of the time it is the wrong time of day, which leaves a quarter of the chance.
+			if f.FavouriteTime and f.FavouriteTime ~= "None" then w *= 0.625 end
+			weight[name] = w
+			total += w
+		end
+		for name, w in weight do weight[name] = total > 0 and w / total or 0 end
+		for _, name in z.Pool do
+			local strict = FishLib[name] and tonumber(FishLib[name].StrictZoneChance)
+			if strict then weight[name] = strict / 100 end
+		end
+		return weight, rod
+	end
+
+	-- Seconds until every one of these has bitten once.
+	local function until_all(chances)
+		local sum, t, step = 0, 0, 2
+		while t < 20000 do
+			local all = 1
+			for _, p in chances do all *= 1 - math.exp(-p * t) end
+			if all > 0.995 then break end
+			sum += (1 - all) * step
+			t += step
+			step = math.max(2, t / 40)
+		end
+		return sum * CAST
+	end
+
+	local function passing(water)
+		return Pools[water].IsHunt or water == "Brine Storm" or water == "Open Ocean" or water:find("Serpent$") ~= nil
+	end
+
+	-- Places the game counts as found.
+	local function been(name)
+		local stats = workspace:FindFirstChild("PlayerStats") and workspace.PlayerStats:FindFirstChild(player.Name)
+		local found = stats and stats:FindFirstChild("tracker_locationsdiscovered", true)
+		return found ~= nil and found:FindFirstChild(name .. "Discovered") ~= nil
+	end
+	-- How to get to an area: a function that takes you there, or nil.
+	local function way(name)
+		for _, r in A.regions do
+			if r.name == name then return function() return A.travel(r) end end
+		end
+		for _, c in A.caves do
+			if c[1] == name then return function() return A.cave(name) end end
+		end
+		for _, s in A.spots do
+			if s[1]:sub(1, #name) == name or s[2] == name then return function() return A.toPoint(s[3], s[1]) end end
+		end
+		return nil
+	end
+	E.odds = odds
+
+	function E.build()
+		local seen, homes, slice = {}, {}, os.clock()
+		local function rest()
+			if os.clock() - slice > 0.004 then
+				task.wait()
+				slice = os.clock()
+			end
+		end
+		for water, z in Pools do
+			if type(z) == "table" and z.Pool then
+				for _, name in z.Pool do
+					homes[name] = homes[name] or {}
+					table.insert(homes[name], water)
+				end
+			end
+		end
+		local caged = {}
+		for _, z in CrabPools do
+			if type(z) == "table" and z.Pool then
+				for _, name in z.Pool do caged[name] = true end
+			end
+		end
+		-- Water that opens at random shares no name with a place.
+		local boxes = {}
+		for _, z in workspace.zones.player:GetChildren() do boxes[z.Name] = true end
+		local function chance(water, name)
+			if seen[water] == nil then
+				local ok, weight, rod = pcall(odds, water)
+				seen[water] = ok and weight and { weight, rod } or false
+				rest()
+			end
+			return seen[water] and seen[water][1][name] or 0
+		end
+		local list, fish = {}, {}
+		local world = #Bestiary:GetCountedFishInBestiary("All")
+		for area, info in Places do
+			if type(info) ~= "table" or area == "All" or area == "None" or info.Limited or info.UseChildrenFish then continue end
+			local set, left, all = A.missing(area)
+			if left == 0 or all == 0 then continue end
+			local waters, best, quick, minutes, slow = {}, {}, {}, 0, 0
+			local function water_of(name)
+				local from = A.comesFrom(name)
+				local word = tostring(FishLib[name].From):match("%w+")
+				-- Storm, serpent and open sea pools come and go, so they count only when a fish has no other water.
+				local steady = false
+				for _, water in homes[from or name] or {} do steady = steady or not passing(water) end
+				for _, water in homes[from or name] or {} do
+					if steady and passing(water) then continue end
+					local fixed = boxes[water] or word and water:find(word, 1, true) or water:find("Ocean", 1, true)
+					if not Pools[water].IsHunt and fixed then
+						local p = chance(water, from or name)
+						if from then
+							-- One pearl out of each Clam, split by their own chances.
+							local sum = 0
+							for other in set do if A.comesFrom(other) == from then sum += tonumber(FishLib[other].Chance) or 0 end end
+							p *= (tonumber(FishLib[name].Chance) or 0) / math.max(sum, 1)
+						end
+						if p > 0 then
+							waters[water] = waters[water] or {}
+							waters[water][name] = p
+							best[name] = math.max(best[name] or 0, p)
+						end
+					end
+				end
+			end
+			for name in set do
+				water_of(name)
+				rest()
+				local p = best[name]
+				if p then
+					fish[name] = { time = CAST / p }
+				elseif caged[name] or A.cageOnly(name) then
+					fish[name] = { why = "Crab cage" }
+				elseif homes[name] then
+					fish[name] = { why = "Hunt or event" }
+				else
+					fish[name] = { why = "Other way" }
+				end
+				if p and CAST / p <= QUICK then quick[name] = true else slow += 1 end
+			end
+			-- One water at a time, the one that gives you the most first.
+			local cages = 0
+			for name in set do if fish[name].why == "Crab cage" then cages += 1 end end
+			local count, todo, stops = 0, table.clone(quick), 0
+			while next(todo) do
+				local pick, most
+				for water, has in waters do
+					local n = 0
+					for name in todo do
+						if has[name] and has[name] >= best[name] / 2 then n += 1 + has[name] end
+					end
+					if n > 0 and (not most or n > most) then pick, most = water, n end
+				end
+				if not pick then break end
+				local chances = {}
+				for name in todo do
+					local p = waters[pick][name]
+					if p and p >= best[name] / 2 then
+						table.insert(chances, p)
+						fish[name].water = pick
+						todo[name] = nil
+						count += 1
+					end
+				end
+				stops += 1
+				minutes += until_all(chances) / 60
+				rest()
+			end
+			local go = way(area)
+			local open = area == "Ocean" or go ~= nil or been(area)
+			minutes += stops + (go and 0 or 8) -- a minute per water, more when you travel there yourself
+			table.insert(list, { name = area, set = set, left = left, all = all, quick = count, slow = slow, cages = cages, minutes = minutes, go = go, open = open,
+				gain = count / world * 100, rate = count / math.max(minutes, 1), hint = info.Hint })
+		end
+		E.list, E.fish, E.ready = list, fish, true
+		E.world = world
+	end
+
+	-- Areas you have been to come first.
+	function E.sorted(by)
+		local out = table.clone(E.list)
+		table.sort(out, function(a, b)
+			if a.open ~= b.open then return a.open end
+			if (a.quick > 0) ~= (b.quick > 0) then return a.quick > 0 end
+			if by == "Closest" and a.left ~= b.left then return a.left < b.left end
+			if a.rate ~= b.rate then return a.rate > b.rate end
+			return a.name < b.name
+		end)
+		return out
+	end
+end
+A.buildEase()
+
+function A.buildBestiary()
 	local tab = ui:Tab("Bestiary")
+	local Bestiary = require(RS.shared.modules.Bestiary)
 	local top = tab:Section("This area")
 	A.controls.area = top:Toggle({ name = "Complete this area", desc = "Harpoons and fishes until nothing is missing. Face the water first", value = false, callback = function(v) A.hunt(v, true) end })
 	local found = top:Info({ name = "Found", value = "" })
+	local world = top:Info({ name = "All areas", value = "" })
 	local pick, refresh, fresh
 	local typed, hits = "", {}
+	local browse, order = nil, "Easy" -- area picked in the list below
+	local easy = tab:Section("Easiest areas for you, click one")
+	local showAreas
+	A.controls.areaOrder = easy:Choice({ name = "Sort by", desc = "New fish per minute, or fewest left", options = { "Easy", "Closest" }, value = order, callback = function(v)
+		order = v
+		showAreas()
+	end })
+	function A.pickArea(name)
+		browse = name ~= browse and name or nil
+		showAreas()
+		refresh()
+	end
+	local areas = easy:Picks({ max = 40, empty = "Working it out", callback = A.pickArea })
+	A.controls.areas = areas
+	local areaCard = easy:Card({ callback = function()
+		browse = nil
+		showAreas()
+		refresh()
+	end })
+	local areaGo = easy:Action({ text = "Go there", callback = function()
+		for _, a in A.ease.list do
+			if a.name == browse and a.go then task.spawn(a.go) end
+		end
+	end })
+	A.controls.areaCard, A.controls.areaGo = areaCard, areaGo
+	function showAreas()
+		local rows, picked = {}, nil
+		for _, a in A.ease.sorted(order) do
+			if a.name == browse then picked = a end
+			local right = not a.open and "Not reached yet" or a.quick > 0 and string.format("+%d in ~%d min", a.quick, math.ceil(a.minutes)) or "No quick fish"
+			table.insert(rows, { value = a.name, left = string.format("%s, %d of %d", a.name, a.all - a.left, a.all), right = right, on = a.name == browse,
+				color = not a.open and Color3.fromRGB(110, 114, 124) or a.quick == 0 and Color3.fromRGB(214, 110, 96) or a.go and Color3.fromRGB(110, 214, 140) or Color3.fromRGB(240, 196, 92) })
+		end
+		areas:Set(rows)
+		if not picked then
+			browse = nil
+			areaGo:Set(false)
+			return areaCard:Set({ title = "Click an area", line1 = "Shows its missing fish below, easiest first", line2 = "Green = teleport, yellow = travel there yourself" })
+		end
+		local rest = {}
+		if picked.cages > 0 then table.insert(rest, picked.cages .. " from crab cages") end
+		if picked.slow > picked.cages then table.insert(rest, picked.slow - picked.cages .. " slow or special") end
+		areaGo:Set(picked.go ~= nil)
+		areaCard:Set({ title = picked.name, right = string.format("+%.1f%%", picked.gain),
+			line1 = string.format("%d quick fish in about %d min", picked.quick, math.ceil(picked.minutes)) .. (#rest > 0 and ", " .. table.concat(rest, ", ") or ""),
+			line2 = picked.open and (picked.go and "Teleport ready" or "Travel there yourself, no teleport") or tostring(picked.hint or "You have not been there yet") })
+	end
+	task.spawn(function()
+		local last, at
+		while A.alive do
+			if ui.current == tab and ui.window.Visible then
+				local all = Bestiary:GetCountedFishInBestiary("All")
+				local got = Bestiary:GetDiscoveryCounts(player, "All")
+				world:Set(string.format("%d of %d, %.1f%%", got, #all, got / math.max(#all, 1) * 100))
+				-- New fish or five minutes make a new list.
+				if got ~= last or os.clock() - at > 300 then
+					last, at = got, os.clock()
+					local ok, e = pcall(A.ease.build)
+					if not ok then log("area list error", e) end
+					wake()
+					showAreas()
+					refresh()
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
 	local where = tab:Section("Where to fish it, click the card to clear")
 	local showPick, box
 	-- Typing shows the best match at once and lists the others below.
@@ -5778,7 +6083,7 @@ do
 	function refresh()
 		if not ui.window.Visible or ui.current ~= tab then return end
 		local matching = plain(typed) ~= ""
-		local title = matching and "Matches, click one" or "Still missing, click one"
+		local title = matching and "Matches, click one" or browse and "Missing in " .. browse .. ", easiest first" or "Still missing, click one"
 		if listSection.head.Text ~= title then listSection.head.Text = title end
 		if matching then
 			local rows = {}
@@ -5790,14 +6095,25 @@ do
 			list:Set(rows)
 		end
 		local area = A.hunting and A.hunting.area or A.areaHere()
-		if not area then
-			found:Set("No bestiary here")
-			if not matching then list:Set({}) end
-			return
-		end
-		local set, left, all = A.missing(area)
-		found:Set(string.format("%s, %d of %d", area, all - left, all))
+		local set, left, all
+		if area then set, left, all = A.missing(area) end
+		found:Set(area and string.format("%s, %d of %d", area, all - left, all) or "No bestiary here")
 		if matching then return end
+		if browse then
+			local rows = {}
+			for name in (A.missing(browse)) do
+				local f, info = FishLib[name], A.ease.fish[name] or {}
+				local r = f and Rarities[f.Rarity]
+				table.insert(rows, { value = name, left = name, right = info.time and (info.time < 60 and "Under 1 min" or info.time < 7200 and string.format("~%d min", math.round(info.time / 60)) or "Hours") or info.why or "",
+					color = r and r.Color, on = name == pick, order = info.time or info.why == "Crab cage" and 1e8 or 1e9 })
+			end
+			table.sort(rows, function(a, b)
+				if a.order ~= b.order then return a.order < b.order end
+				return a.left < b.left
+			end)
+			return list:Set(rows)
+		end
+		if not area then return list:Set({}) end
 		local by, rows, bites = swimming(), {}, A.bites(area)
 		for name in set do
 			local f, e = FishLib[name], by[name]
@@ -5812,6 +6128,7 @@ do
 		list:Set(rows)
 	end
 end
+A.buildBestiary()
 
 local mapTab = ui:Tab("Map")
 A.controls.map = mapTab:Section("First Sea"):Map({
