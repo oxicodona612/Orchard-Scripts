@@ -101,6 +101,7 @@ local cfg = {
 	questGuide = false, -- lead you through the picked quest guide, pauses the Fischmas one
 	appraiseFor = {},  -- mutations auto appraise stops at
 	appraiseMax = 25000, -- C$ one auto appraise run spends at most
+	zoom = true,     -- scroll out past the game's camera limit
 	log = true,
 	key = "Home",
 	size = "Normal",
@@ -5073,6 +5074,19 @@ do
 			task.wait(1)
 		end
 	end)
+	-- The game's own limit comes back when this is off or the script unloads.
+	if getgenv().ZoomLock then pcall(getgenv().ZoomLock) end
+	local normal = player.CameraMaxZoomDistance
+	local function zoom()
+		local far = cfg.zoom and A.alive and 5000 or normal
+		if player.CameraMaxZoomDistance ~= far then player.CameraMaxZoomDistance = far end
+	end
+	A.controls.zoom = tab:Section("Camera"):Toggle({ name = "No zoom limit", desc = "Scroll out as far as you want", value = cfg.zoom, callback = bind("zoom", zoom) })
+	zoom()
+	table.insert(conns, player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
+		if cfg.zoom then zoom() end
+	end))
+	function A.stopZoom() player.CameraMaxZoomDistance = normal end
 	local glide = tab:Section("Gliding")
 	A.controls.glide = glide:Toggle({ name = "Fast glide", desc = "Speeds up any glider you hold in the air", value = cfg.glide, callback = bind("glide") })
 	A.controls.glideSpeed = glide:Slider({
@@ -8005,6 +8019,7 @@ function A.unload()
 	if A.stopQuests then A.stopQuests() end
 	if A.stopTotems then A.stopTotems() end
 	if A.appraise then A.appraise.on = false end
+	if A.stopZoom then A.stopZoom() end
 	hideZones()
 	hideWorth()
 	A.hideHook()
