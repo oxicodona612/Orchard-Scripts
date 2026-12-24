@@ -2745,7 +2745,7 @@ end
 A.findLanding = findLanding
 
 local function travelBlock(casting, hunting) -- casting = true lets you leave while the power bar is up
-	if A.hunting and not hunting then return A.hunting.area and "Turn off Complete this area first" or "Turn off Auto harpoon first" end
+	if A.hunting and not hunting then return A.hunting.tour and "Turn off Harpoon all areas first" or A.hunting.area and "Turn off Complete this area first" or "Turn off Auto harpoon first" end
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 or not char.PrimaryPart then return "Wait until you respawn" end
@@ -4010,10 +4010,10 @@ do
 			h.trail[1] = start + Vector3.new(0, 1, 0)
 			within = function(p) return (p - start).Magnitude <= cfg.huntRange end
 		end
-		local mints = not h.area and cfg.huntFor == "Mints"
+		local mints = not h.area and not h.tour and cfg.huntFor == "Mints"
 		local target = findBest(swimming(), mints and "mints" or "xp", nil, h.skip, h.only, within)
 		if not target or target.value <= 0 then
-			h.note = (h.walled or 0) > os.clock() and "Fish here are behind walls" or mints and "Looking for Fischmas fish" or "Looking for fish"
+			h.note = (h.walled or 0) > os.clock() and "Fish here are behind walls" or h.tour and h.tour.where or mints and "Looking for Fischmas fish" or "Looking for fish"
 			h.idle = h.idle or os.clock()
 			if os.clock() - h.idle > 3 then goHome(h) end
 			return task.wait(0.5)
@@ -4030,6 +4030,7 @@ do
 			h.skip[target.uid] = os.clock() + 20
 			return
 		end
+		h.seen = os.clock()
 		if tool.Parent ~= char then
 			hum:UnequipTools()
 			hum:EquipTool(tool)
@@ -4143,12 +4144,29 @@ do
 		end
 		A.hold, A.hunting = nil, nil
 		if type(h.stop) == "string" then notify(h.stop) end
+		if h.tour then return end
 		A.controls[h.area and "area" or "hunt"]:Set(false)
+	end
+
+	-- One stop of the harpoon run, only for the fish in this set. Returns the hunt, or nil and why not.
+	function A.spear(T, only)
+		local block, char, hum = travelBlock()
+		if not block and (A.travelling or A.selling) then block = "Wait for the trip to end" end
+		if block then return nil, block end
+		local h = { char = char, hum = hum, hp = hum.Health, skip = {}, wallSkip = {}, miss = {}, ready = 0, shotReady = 0, note = T.where, tour = T, only = only, seen = os.clock() }
+		A.hunting = h
+		task.spawn(run, h)
+		return h
 	end
 
 	-- forArea = true completes the bestiary of the area you stand in.
 	function A.hunt(on, forArea)
 		local now = A.hunting
+		if now and now.tour then
+			if not on then return end
+			notify("Turn off Harpoon all areas first")
+			return task.defer(function() A.controls[forArea and "area" or "hunt"]:Set(false) end)
+		end
 		if not on then
 			if now and (now.area ~= nil) == (forArea == true) then now.stop = now.stop or true end
 			return
@@ -4161,7 +4179,7 @@ do
 			block, char, hum = travelBlock()
 		end
 		if not block and (A.travelling or A.selling) then block = "Wait for the trip to end" end
-		if not block and A.tour then block = "Turn off Auto complete all areas first" end
+		if not block and A.tour then block = A.tour.spear and "Turn off Harpoon all areas first" or "Turn off Auto complete all areas first" end
 		local area = not block and forArea and A.areaHere() or nil
 		if not block and forArea and not area then block = "This place has no bestiary" end
 		if block then
@@ -5823,7 +5841,7 @@ function A.buildEase()
 		end
 		return nil
 	end
-	E.odds = odds
+	E.odds, E.passing = odds, passing
 
 	-- What the server says when it turns your casts down in a water, or nil when you are free to fish there.
 	function A.locked(water)
@@ -6237,6 +6255,135 @@ function A.buildTour()
 		return left(set) == 0 and "done" or "time"
 	end
 
+	-- Harpoon run. Swimming fish come from the same lists as biting fish, except the ones the game keeps from swimming.
+	local swims
+	local function swimsIn(name)
+		if not swims then
+			swims = {}
+			for water, z in Pools do
+				if type(z) == "table" and z.Pool and not A.ease.passing(water) then
+					for _, list in { z.Pool, z.AdditionalPossibleRoamers or {} } do
+						for _, fish in list do
+							if FishLib[fish] and not FishLib[fish].BlockRoaming and not A.comesFrom(fish) then
+								swims[fish] = swims[fish] or {}
+								if not table.find(swims[fish], water) then table.insert(swims[fish], water) end
+							end
+						end
+					end
+				end
+			end
+		end
+		return swims[name]
+	end
+	-- Rough chance to meet this fish during one stay, 0 when the gun or the game rules it out.
+	local function meets(name, limit)
+		local f, e, waters = FishLib[name], A.ease.fish[name], swimsIn(name)
+		if not f or not e or not waters or not f.WeightPool or f.WeightPool[1] / 10 > limit then return 0 end
+		local t = e.time or e.why == "Other way" and 300
+		if not t then return 0 end
+		return 1 - math.exp(-300 / (t * (tonumber(f.RoamerChanceDivisor) or 1)))
+	end
+	-- Areas with missing fish that swim, best first: { area, gain, n, groups }.
+	local function spearPlan(T)
+		local gun = HarpoonGuns[Data.PlayerDataReplicator:TryIndex({ "HarpoonGuns", "Equipped" })]
+		local limit, shut, out = gun and gun.Strength or math.huge, {}, {}
+		for _, a in A.ease.sorted("Easy") do
+			if a.open and a.go and not T.skip[a.name] and os.time() - (tonumber(cfg.tourHurt[a.name]) or 0) > 86400 then
+				local by, todo = {}, {}
+				for name in a.set do
+					local p = meets(name, limit)
+					if p >= 0.03 then
+						for _, water in swimsIn(name) do
+							if shut[water] == nil then shut[water] = A.locked(water) or false end
+							if not shut[water] then
+								by[water] = by[water] or {}
+								by[water][name] = p
+								todo[name] = p
+							end
+						end
+					end
+				end
+				local groups, gain, n = {}, 0, 0
+				while next(todo) do
+					local best, most
+					for water, has in by do
+						local sum = water == a.name and 0.01 or 0
+						for name in todo do sum += has[name] or 0 end
+						if not most or sum > most then best, most = water, sum end
+					end
+					local g = { water = best, set = {}, gain = 0 }
+					for name in by[best] do
+						if todo[name] then
+							g.set[name] = true
+							g.gain += todo[name]
+							n += 1
+							todo[name] = nil
+						end
+					end
+					gain += g.gain
+					table.insert(groups, g)
+				end
+				if gain >= 0.1 then table.insert(out, { area = a, gain = gain, n = n, groups = groups }) end
+			end
+		end
+		table.sort(out, function(x, y) return x.gain / (#x.groups + 1) > y.gain / (#y.groups + 1) end)
+		return out
+	end
+	A.spearPlan = spearPlan
+
+	-- Harpoons around you until these fish are found, or no missing fish has come by for a while.
+	local function spearHere(T, area, set, quiet)
+		local want = {}
+		for _, name in Bestiary:GetCountedFishInBestiary("All") do
+			if not Bestiary:IsFishDiscovered(player, name) then want[name] = true end
+		end
+		T.where = string.format("%s, %d to harpoon", area, (left(set)))
+		local h, block = A.spear(T, want)
+		if not h then
+			log("harpoon run waits:", block)
+			T.note = block
+			return task.wait(2)
+		end
+		local t0 = os.clock()
+		while A.alive and A.hunting == h do
+			task.wait(0.25)
+			local now = os.clock()
+			if A.pull and A.pull.active then h.seen = now end
+			local n = left(set)
+			T.where = string.format("%s, %d to harpoon", area, n)
+			left(want)
+			if T.stop or T.hurt or now - h.seen > (n == 0 and 6 or quiet) or now - t0 > 600 then h.stop = h.stop or true end
+		end
+		if type(h.stop) == "string" and not T.stop then
+			if h.hurt or h.stop == "You respawned" then
+				T.hurt = true
+			else
+				T.fails += 1
+				if h.stop == "You need a harpoon gun" or T.fails >= 3 then T.stop = h.stop end
+			end
+		end
+	end
+
+	local function spearArea(T, area, groups)
+		for i, g in groups do
+			if T.stop or T.hurt or not A.alive then return end
+			local n, some = left(g.set)
+			if n > 0 then
+				local at, quiet = A.whereTo(some), 60
+				if at and not at.here and at.trip and at.trip ~= "search" then
+					T.note = "Going to " .. g.water
+					A.goFish(some)
+					task.wait(1.5)
+					at = A.whereTo(some)
+				end
+				if not (at and at.here) then quiet = i == 1 and 25 or 0 end
+				local before = T.new()
+				if quiet > 0 and not T.stop and not T.hurt then spearHere(T, area, g.set, quiet) end
+				log("harpoon run,", area, g.water, quiet > 0 and "new here" or "no way there", T.new() - before, "left", (left(g.set)))
+			end
+		end
+	end
+
 	local function run(T)
 		local E = A.ease
 		while A.alive and not T.stop do
@@ -6253,7 +6400,7 @@ function A.buildTour()
 				end
 				log("auto complete, hurt in", T.area or "?", "times", T.hurts)
 				if T.hurts >= 3 then
-					T.stop = "Auto complete stopped, you got hurt 3 times"
+					T.stop = T.title .. " stopped, you got hurt 3 times"
 				end
 				T.note = "Getting you to safety"
 				if hum and hum.Health > 0 then
@@ -6273,7 +6420,21 @@ function A.buildTour()
 			T.note = "Picking the next area"
 			E.build()
 			local pick, groups
-			for _, a in E.sorted("Easy") do
+			if T.spear then
+				local best = spearPlan(T)[1]
+				if best then
+					pick, groups = best.area, best.groups
+					T.stops += 1
+				elseif T.stops > 0 and T.new() > T.had then
+					-- Fish come at random, so it goes around again as long as a round gives something new.
+					T.had, T.stops = T.new(), 0
+					table.clear(T.skip)
+					log("harpoon run, next round, new so far", T.had)
+					task.wait(1)
+					continue
+				end
+			end
+			for _, a in T.spear and {} or E.sorted("Easy") do
 				if a.open and a.go and a.quick > 0 and not T.skip[a.name] and os.time() - (tonumber(cfg.tourHurt[a.name]) or 0) > 86400 then
 					local by, any = {}, false
 					for name in a.set do
@@ -6291,7 +6452,7 @@ function A.buildTour()
 				end
 			end
 			if not pick then
-				T.stop = string.format("Auto complete is done, %d new fish", T.new())
+				T.stop = string.format("%s is done, %d new fish", T.title, T.new())
 				break
 			end
 			T.area = pick.name
@@ -6303,7 +6464,8 @@ function A.buildTour()
 				task.wait(2)
 			end
 			local order = {}
-			for _, g in groups do table.insert(order, g) end
+			if T.spear then spearArea(T, pick.name, groups) end
+			for _, g in T.spear and {} or groups do table.insert(order, g) end
 			table.sort(order, function(a, b) return a.n > b.n end)
 			for _, g in order do
 				if T.stop or T.hurt or not A.alive then break end
@@ -6322,30 +6484,31 @@ function A.buildTour()
 		A.tour = nil
 		T.note = ""
 		if A.alive then
-			notify(type(T.stop) == "string" and T.stop or string.format("Auto complete off, %d new fish", T.new()))
+			notify(type(T.stop) == "string" and T.stop or string.format("%s off, %d new fish", T.title, T.new()))
 			log("auto complete ended", tostring(T.stop), "new", T.new())
-			A.controls.tour:Set(false)
+			A.controls[T.key]:Set(false)
 		end
 	end
 
-	function A.runTour(on)
-		local now = A.tour
+	-- spear = true harpoons only, without the rod.
+	function A.runTour(on, spear)
+		local now, key = A.tour, spear and "spearTour" or "tour"
 		if not on then
-			if now then
+			if now and now.key == key then
 				now.stop = now.stop or true
 				A.forceCast = false
 			end
 			return
 		end
-		if now then return end
-		local block = A.hunting and "Turn off Auto harpoon or Complete this area first" or (A.travelling or A.selling or A.searching) and "Wait for the trip to end" or not (cfg.shake and cfg.reel) and "Turn on Auto shake and Auto reel first" or nil
+		if now and now.key == key then return end
+		local block = now and (now.spear and "Turn off Harpoon all areas first" or "Turn off Auto complete all areas first") or A.hunting and "Turn off Auto harpoon or Complete this area first" or (A.travelling or A.selling or A.searching) and "Wait for the trip to end" or not spear and not (cfg.shake and cfg.reel) and "Turn on Auto shake and Auto reel first" or nil
 		if block then
 			notify(block)
-			return task.defer(function() A.controls.tour:Set(false) end)
+			return task.defer(function() A.controls[key]:Set(false) end)
 		end
 		if cfg.cast then A.controls.cast:Set(false) end
 		local before = Bestiary:GetDiscoveryCounts(player, "All")
-		local T = { skip = {}, slow = {}, hurts = 0, note = "Starting", started = os.clock(), before = before }
+		local T = { key = key, spear = spear, title = spear and "Harpoon run" or "Auto complete", stops = 0, had = 0, fails = 0, where = "", skip = {}, slow = {}, hurts = 0, note = "Starting", started = os.clock(), before = before }
 		function T.new() return (Bestiary:GetDiscoveryCounts(player, "All")) - before end
 		A.tour = T
 		task.spawn(function()
@@ -6354,8 +6517,8 @@ function A.buildTour()
 			log("auto complete error", e)
 			A.forceCast, A.tour = false, nil
 			if A.alive then
-				notify("Auto complete failed, see the console")
-				A.controls.tour:Set(false)
+				notify(T.title .. " failed, see the console")
+				A.controls[key]:Set(false)
 			end
 		end)
 	end
@@ -6388,6 +6551,7 @@ function A.buildBestiary()
 	local easy = tab:Section("Easiest areas for you, click one")
 	local showAreas
 	A.controls.tour = easy:Toggle({ name = "Auto complete all areas", desc = "Travels to each green area and catches its quick fish", value = false, callback = function(v) A.runTour(v) end })
+	A.controls.spearTour = easy:Toggle({ name = "Harpoon all areas", desc = "Travels around and harpoons only fish you are missing", value = false, callback = function(v) A.runTour(v, true) end })
 	A.controls.areaOrder = easy:Choice({ name = "Sort by", desc = "New fish per minute, or fewest left", options = { "Easy", "Closest" }, value = order, callback = function(v)
 		order = v
 		showAreas()
