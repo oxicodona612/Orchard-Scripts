@@ -4227,6 +4227,7 @@ A.caves = CAVES
 A.spots = {
 	{ "Toxic Grove entrance", "Wear a Gas Mask", Vector3.new(-2963, -307, -2168) },
 	{ "Reinforced Crab Cages", "Boreal Pines", Vector3.new(21906.7, 135.1, 4159.2) },
+	{ "Treasure Island", "Far south, by Hector", Vector3.new(8357, 188, -17204) },
 }
 
 -- Places under the map. They load only while you are there, so you hang still in the air until the ground arrives.
@@ -5580,6 +5581,7 @@ function A.buildCages()
 					end
 				end
 				if not (ui.window.Visible and ui.current == fishing) then return end
+				wake()
 				local out = 0
 				for _ in C.ActiveCages do out += 1 end
 				sOut:Set(string.format("%d, %d ready", out, #full))
