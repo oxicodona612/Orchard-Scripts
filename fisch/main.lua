@@ -30,7 +30,7 @@
   Air  : the server counts air, and drains it only while your humanoid state is Swimming. When air runs low the script
          shows the Running state for about a second, which refills it, and steers you itself for that time.
   Jump : a Space press in the air starts a new jump.
-  Click: Ctrl + click sends you to the spot under the mouse. Seats, catches and guarded areas block it.
+  Click: Ctrl + click sends you to the spot under the mouse. Seats and catches block it. Guarded areas block it from outside.
   Log  : Graft drops prints from event threads, so results are kept in FischAuto.logs and history.
 ]]
 
@@ -2164,8 +2164,18 @@ local function guarded(p)
 	return false
 end
 
--- The North Pole is one guarded area. Moves that start and end inside it were tested and not pushed back.
--- Trips in or out of it, and every other guarded area, stay blocked.
+-- The names of the guarded areas a point is in. They overlap, the Depths maze sits inside the Depths.
+function A.areas(p)
+	local set = {}
+	for _, z in CollectionService:GetTagged("Anti_Zone_Exploit") do
+		if z:IsA("BasePart") and not set[z.Name] then
+			local l = z.CFrame:PointToObjectSpace(p)
+			if math.abs(l.X) <= z.Size.X / 2 and math.abs(l.Y) <= z.Size.Y / 2 and math.abs(l.Z) <= z.Size.Z / 2 then set[z.Name] = true end
+		end
+	end
+	return set
+end
+-- The North Pole counts as one area with the village inside it. Moves between the two were tested.
 function A.inPole(p)
 	for _, z in CollectionService:GetTagged("Anti_Zone_Exploit") do
 		if z.Name == "North Pole" and z:IsA("BasePart") then
@@ -2175,10 +2185,22 @@ function A.inPole(p)
 	end
 	return false
 end
-function A.barred(p)
+-- True when a move would enter a guarded area you are not in yet. from is where you start, by default where you are.
+function A.barred(p, from)
 	if not guarded(p) then return false end
 	local root = player.Character and player.Character.PrimaryPart
-	return not (root and A.inPole(root.Position) and A.inPole(p))
+	from = from or root and root.Position
+	if not from then return true end
+	if A.inPole(from) and A.inPole(p) then return false end
+	local own = A.areas(from)
+	for name in A.areas(p) do
+		if not own[name] then return true end
+	end
+	return false
+end
+-- True when both points are inside the same guarded areas.
+function A.within(a, b)
+	return guarded(a) and guarded(b) and not A.barred(b, a) and not A.barred(a, b)
 end
 
 -- Used for islands with no dock.
@@ -4021,7 +4043,7 @@ function A.toPoint(point, label, exact)
 					local clear = not wall or (wall.Position - eye).Magnitude < 4
 					local fell = false
 					for _, b in bad do fell = fell or (p - b).Magnitude < 4 end
-					if firm == 4 and open and clear and not fell and not A.barred(p) and not A.deadly(p) then return p, target end
+					if firm == 4 and open and clear and not fell and not A.barred(p, start.Position) and not A.deadly(p) then return p, target end
 				end
 			end
 		end
@@ -4146,7 +4168,7 @@ function A.toPlayer(p)
 		notify("Could not find " .. label)
 		return false
 	end
-	if guarded(other.Position) then
+	if A.barred(other.Position) then
 		notify("The game guards the area " .. label .. " is in")
 		return false
 	end
@@ -4179,7 +4201,7 @@ function A.toPlayer(p)
 					end
 					local wall = workspace:Raycast(spot, at - spot, params)
 					local clear = not wall or (wall.Position - at).Magnitude < 4 or deck
-					if firm >= (deck and 2 or 4) and clear and not workspace:Raycast(spot, Vector3.new(0, 3, 0), params) and not guarded(spot) and not A.deadly(spot) then
+					if firm >= (deck and 2 or 4) and clear and not workspace:Raycast(spot, Vector3.new(0, 3, 0), params) and not A.barred(spot, start.Position) and not A.deadly(spot) then
 						return spot, deck and "their boat" or "ground"
 					end
 				end
@@ -4203,7 +4225,7 @@ function A.toPlayer(p)
 			task.wait(0.4)
 			if rootOf(p) ~= other then break end
 			local at = other.Position
-			if guarded(at) then break end
+			if A.barred(at, start.Position) then break end
 			local spot, kind = look()
 			-- The ground gets time to load before the water counts.
 			if not spot and os.clock() - t0 > 2 then
@@ -6514,7 +6536,7 @@ function A.buildEvents()
 		-- An open area needs no train once you reached its step.
 		if g.ride and g.final and not guarded(g.final) and state(current()) == "now" then to, name = g.final, g.spot[1] end
 		if not to then return notify(g.say or "No spot for this one") end
-		if guarded(root.Position) and not (A.inPole(root.Position) and A.inPole(to)) then return notify("The game guards this area. Follow the arrow") end
+		if guarded(root.Position) and not A.within(root.Position, to) then return notify("The game guards this area. Follow the arrow") end
 		if A.barred(to) then return notify("The game guards that area. Follow the arrow") end
 		if (root.Position - to).Magnitude < 25 then return E.ping() end
 		return A.toPoint(to, name)
@@ -6595,7 +6617,7 @@ function A.buildEvents()
 		local p, root = place(s), rootOf(player)
 		if not p then return notify("Not loaded yet. Get closer first") end
 		if not root then return notify("Wait until you respawn") end
-		local stuck = guarded(root.Position) and not (A.inPole(root.Position) and A.inPole(p))
+		local stuck = guarded(root.Position) and not A.within(root.Position, p)
 		if A.barred(p) then
 			aim(s)
 			return notify("Arrow on. The game guards that area, so take the train or Snowglobe")
@@ -7129,7 +7151,7 @@ function A.buildQuests()
 	local function trip(p, name, cave)
 		local root = rootOf(player)
 		if not root then return notify("Wait until you respawn") end
-		if guarded(root.Position) then return notify("The game guards this area. Leave it first") end
+		if guarded(root.Position) and not A.within(root.Position, p) then return notify("The game guards this area. Leave it first") end
 		if (root.Position - p).Magnitude < 12 then return Q.ping() end
 		if cave and (root.Position - p).Magnitude > 600 then return A.cave(cave) end
 		return A.toPoint(p, name)
