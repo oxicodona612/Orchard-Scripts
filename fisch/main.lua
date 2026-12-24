@@ -4602,7 +4602,8 @@ A.controls.pullRate = pace:Slider({
 	callback = bind("pullRate"),
 })
 
-local radar = ui:Tab("Radar"):Section("Fish zones")
+A.radarTab = ui:Tab("Radar")
+local radar = A.radarTab:Section("Fish zones")
 A.controls.zones = radar:Toggle({ name = "Show fish zones", desc = "Marks where each fish is common, no radar needed", value = cfg.zones, callback = bind("zones", function(v)
 	if v then showZones() else hideZones() end
 end) })
@@ -7358,6 +7359,175 @@ function A.buildQuests()
 end
 A.buildQuests()
 
+-- Finds Aurora Totems. Each spot sells you one, so spots you bought drop off the list.
+function A.buildTotems()
+	-- name, does it need special gear, then x, y, z of each spot. From the wiki, loaded totems give the exact place.
+	local AREAS = {
+		{ "Brine Pool", false, -1813, -137, -3281, -1836, -103, -3321, -1716, -100, -3392 },
+		{ "Desolate Deep cave", false, -950, -232, -2751 },
+		{ "Luminescent Cavern", false, -1155, -329, -4366 },
+		{ "Crimson Cavern", false, -1161, -345, -4922, -934, -361, -4771 },
+		{ "Scoria Reach", true, -5120, 158, -1629, -5502, 153, -1962, -5219, 158, -1511, -4508, -699, -2027 },
+		{ "Terrapin", false, 15, 136, 1933 },
+		{ "Cultist Lair", true, 4376, -2009, -4728 },
+		{ "The Sanctum", true, 4453, -2710, -4600, 4376, -2706, -4749 },
+		{ "Atlantis", false, -4061, -561, 1529 },
+		{ "Poseidon Temple", false, -3552, -550, 924 },
+		{ "Zeus Trial", false, -4231, -627, 2664, -3952, -673, 2421 },
+		{ "Sunken Depths", false, -5018, -589, 1762 },
+		{ "Bellona's Frenzy of War", true, -9068, -2346, 1050, -8972, -2272, 150 },
+		{ "Apollo's Song of Light", true, -8560, -2881, 847, -8780, -2838, 786, -9084, -2799, 860 },
+		{ "Poseidon's Storm of Floods", true, -8635, -3091, 504, -8905, -3171, 464 },
+		{ "Hades' Underworld", true, -7638, -4242, 426, -8406, -4250, 148, -8279, -4252, 596 },
+		{ "Olympian Fissure", true, -8699, -4196, -521, -8685, -4243, -313, -8862, -4303, -892, -8904, -4300, -874 },
+		{ "Lost Jungle", false, -2885, 142, -2258 },
+		{ "Toxic Grove", true, -2819, -286, -2431, -2437, -267, -2557 },
+		{ "Living Garden", false, -2584, -309, -3109, -2570, -310, -2928 },
+		{ "Nectar Den", false, -1934, -302, -3349 },
+		{ "Roslit Volcano", true, -1885, 354, 198 },
+		{ "Volcanic Vents", true, -3393, -1974, 3887, -2941, -1954, 4252 },
+		{ "Calm Zone", true, -4418, -11167, 1595 },
+		{ "Vertigo", false, -106, -566, 1578, -87, -724, 1154 },
+		{ "Depths", false, 908, -620, 616, 1007, -596, 1212 },
+		{ "Crystal Cove", false, 1357, -614, 2357 },
+		{ "Ancient Isle", false, 6026, 258, 589, 5944, 154, 453 },
+		{ "Ancient Archives", false, -3105, -756, 1667, -3222, -768, 1866 },
+		{ "Sunken Reliquary", false, 3038, -1102, 431 },
+		{ "Tidefall Castle", false, 4630, -1083, 835, 4311, -1086, 1045 },
+		{ "Crowned Ruins", false, 2999, -1126, 2046 },
+		{ "Coral Bastion", false, 2383, -1011, 747 },
+		{ "Overgrowth Caves", true, 20260, 273, 5596 },
+		{ "Frigid Cavern", true, 19862, 424, 5390 },
+		{ "Glacial Grotto", true, 20016, 900, 5675, 20067, 1226, 5413 },
+		{ "Boreal Pines", true, 21236, 617, 3561, 21779, 133, 3909.5 },
+		{ "Mineshaft", false, -711, -864, -9, -790, -812, -316, -265, -897, -99 },
+		{ "Keepers Altar", false, 1523, -802, -238, 790, -716, -14 },
+		{ "Castaway Cliffs", false, 567, 281, -2121, 285, 211, -2233 },
+		{ "Forsaken Shores", false, -2796, 208, 1542 },
+		{ "Snowcap", false, 2884, 136, 2705 },
+		{ "Snowburrow", false, 2794, 89, 2498 },
+		{ "Birch Cay", false, 1821, -324, -2440 },
+	}
+	local GREEN, GOLD, RED = Color3.fromRGB(121, 255, 192), Color3.fromRGB(255, 214, 90), Color3.fromRGB(255, 110, 100)
+	local T = { spots = {} }
+	A.totems = T
+	for _, a in AREAS do
+		for i = 3, #a, 3 do
+			table.insert(T.spots, { id = #T.spots + 1, name = a[1], gear = a[2], pos = Vector3.new(a[i], a[i + 1], a[i + 2]), barred = false })
+		end
+	end
+
+	local section = A.radarTab:Section("Aurora Totems")
+	local on, picks = false, nil
+	-- Matches loaded totems to spots, then sorts by distance. Spots you bought are left out.
+	local function scan()
+		local root = rootOf(player)
+		if not root then return nil end
+		local owned = Data.PlayerDataReplicator:TryIndex({ "PurchasedAuroraTotems" }) or {}
+		for _, s in T.spots do s.model = nil end
+		for _, m in CollectionService:GetTagged("AuroraTotemSpawn") do
+			if m:IsA("Model") and m:IsDescendantOf(workspace) then
+				local p, best = m:GetPivot().Position, nil
+				for _, s in T.spots do
+					local d = (s.pos - p).Magnitude
+					if d < 30 and (not best or d < (best.pos - p).Magnitude) then best = s end
+				end
+				if not best then
+					best = { id = #T.spots + 1, name = "New spot", gear = true }
+					table.insert(T.spots, best)
+				end
+				best.pos, best.model = p, m
+				if owned[m:GetAttribute("Id")] then best.bought = true end
+			end
+		end
+		local check = os.clock() > (T.checkAt or 0)
+		if check then T.checkAt = os.clock() + 2 end
+		local list = {}
+		for _, s in T.spots do
+			if check then s.barred = A.barred(s.pos, root.Position) end
+			s.gap = (s.pos - root.Position).Magnitude
+			if not s.bought then table.insert(list, s) end
+		end
+		table.sort(list, function(a, b) return a.gap < b.gap end)
+		return list
+	end
+	-- Your pick, or the nearest one you can reach without special gear.
+	local function goal(list)
+		if T.pick and not T.pick.bought then return T.pick end
+		for _, s in list do
+			if not s.barred and (not s.gear or s.gap < 600) then return s end
+		end
+	end
+	T.scan, T.goal = scan, goal
+
+	local function refresh()
+		local list = scan()
+		if not list then return end
+		local s = goal(list)
+		if on and s then
+			T.mark = T.mark or A.marker(GREEN)
+			T.mark.Show(s.pos, string.format("Aurora Totem\n%s\n%s studs", s.name, commas(s.gap)), s.model, s.gap)
+		elseif T.mark then
+			T.mark.Hide()
+		end
+		if not (ui.window.Visible and ui.current == A.radarTab) then return end
+		local rows = {}
+		for i = 1, math.min(12, #list) do
+			local x = list[i]
+			rows[i] = { value = x.id, left = x.name, on = x == s, color = x.barred and RED or x.gear and GOLD or GREEN,
+				right = commas(x.gap) .. (x.barred and ", walk in" or x.gear and ", gear" or " studs") }
+		end
+		picks:Set(rows)
+	end
+
+	function T.take()
+		wake()
+		local list = scan()
+		local s = list and goal(list)
+		if not s then return notify(list and "No spot you can reach from here" or "Wait until you respawn") end
+		if s.gap < 14 then return notify("You are at it. Use the View prompt to buy") end
+		if A.barred(s.pos) then return notify("The game guards " .. s.name .. ". Walk in, then this works") end
+		local t0 = os.clock()
+		return A.toPoint(s.pos, "the totem in " .. s.name, function()
+			wake()
+			scan()
+			if s.model or os.clock() - t0 > 6 then return s.pos end
+		end)
+	end
+	A.controls.totemFind = section:Toggle({ name = "Point to a totem", desc = "Arrow to the nearest one, or to the one you pick below", value = false, callback = function(v)
+		on = v
+		pcall(refresh)
+	end })
+	A.controls.totemGo = section:Button({ name = "Take me to it", desc = "You buy it yourself, 500,000 C$ and one per spot", text = "Go", callback = function() task.spawn(T.take) end })
+	picks = section:Picks({ max = 12, empty = "No totems left to buy", callback = function(id)
+		local s = T.spots[id]
+		T.pick = T.pick ~= s and s or nil
+		if T.pick and s.gear then notify(s.name .. " can hurt you without the right gear") end
+		pcall(refresh)
+	end })
+
+	task.spawn(function()
+		while A.alive do
+			wake()
+			if on or T.mark and T.mark.best or ui.window.Visible and ui.current == A.radarTab then
+				local ok, e = pcall(refresh)
+				if not ok and T.err ~= e then
+					T.err = e
+					log("totem finder error", e)
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
+	function A.stopTotems()
+		if T.mark then
+			T.mark.best = nil
+			T.mark.gui:Destroy()
+		end
+	end
+end
+A.buildTotems()
+
 local stats = ui:Tab("Stats")
 local session = stats:Section("This session")
 local sCaught = session:Info({ name = "Caught", value = "0" })
@@ -7477,6 +7647,7 @@ function A.unload()
 	if A.stopEvents then A.stopEvents() end
 	if A.stopAlarm then pcall(A.stopAlarm) end
 	if A.stopQuests then A.stopQuests() end
+	if A.stopTotems then A.stopTotems() end
 	hideZones()
 	hideWorth()
 	A.hideHook()
