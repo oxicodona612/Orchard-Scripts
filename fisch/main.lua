@@ -1212,7 +1212,7 @@ task.spawn(function()
 		local tool, state = heldRod()
 		A.noRod = tool == nil
 		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-		if not (cfg.cast or A.forceCast) or A.selling or not tool or not hum or hum.Health <= 0 then
+		if not (cfg.cast or A.forceCast) or A.selling or A.putAway or not tool or not hum or hum.Health <= 0 then
 			readySince, outSince = nil, nil
 			continue
 		end
@@ -1227,7 +1227,7 @@ task.spawn(function()
 				extra = pause(0.4, 2.5)
 				local found = findCast(tool)
 				-- The first search takes a moment, so check the rod is still held and ready.
-				if found and (heldRod() ~= tool or state.Value ~= READY or not (cfg.cast or A.forceCast) or A.selling) then
+				if found and (heldRod() ~= tool or state.Value ~= READY or not (cfg.cast or A.forceCast) or A.selling or A.putAway) then
 					readySince = nil
 					continue
 				end
@@ -7802,6 +7802,77 @@ function A.buildAppraise()
 	end)
 end
 A.buildAppraise()
+
+-- The game ignores the hotbar while the reel bar is up, and auto cast leaves only a short gap after that.
+-- This remembers the press, holds the next cast and does it as soon as the game allows. The catch still finishes.
+function A.buildPutAway()
+	local UIS = game:GetService("UserInputService")
+	local Backpack = require(RS.client.modules.ui.Backpack)
+	local hotbar = player.PlayerGui:WaitForChild("backpack"):WaitForChild("hotbar")
+	local SLOT = {}
+	for i, name in { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" } do SLOT[Enum.KeyCode[name]] = i end
+
+	local function clicked(p)
+		local slots = {}
+		for _, b in hotbar:GetChildren() do
+			if b:IsA("ImageButton") and b.Visible then table.insert(slots, b) end
+		end
+		table.sort(slots, function(a, b) return a.AbsolutePosition.X < b.AbsolutePosition.X end)
+		for i, b in slots do
+			local at, size = b.AbsolutePosition, b.AbsoluteSize
+			if p.X >= at.X and p.X <= at.X + size.X and p.Y >= at.Y and p.Y <= at.Y + size.Y then return i end
+		end
+	end
+	local function free()
+		return not player.PlayerGui:FindFirstChild("reel") and not A.charging
+	end
+
+	local function press(slot)
+		local tool = heldRod()
+		local key = tool and cfg.cast and not A.hunting and Backpack.getHotbarSlotKey(slot)
+		if not key then return end
+		if A.putAway then
+			A.putAway.key = key
+			return
+		end
+		local job = { key = key }
+		A.putAway = job
+		task.spawn(function()
+			local ok, e = pcall(function()
+				-- When the game takes the press by itself, the rod is gone a moment later.
+				local from = os.clock()
+				while heldRod() == tool and os.clock() - from < 0.2 do task.wait() end
+				if heldRod() ~= tool then return end
+				if not free() then
+					wake()
+					notify(key == "rod" and "Rod goes away after this catch" or "Switching after this catch")
+				end
+				while A.alive and cfg.cast and heldRod() == tool and not free() and os.clock() - from < 60 do task.wait() end
+				if not A.alive or not cfg.cast or heldRod() ~= tool or not free() then return end
+				local hum = player.Character:FindFirstChildOfClass("Humanoid")
+				if job.key == "rod" then hum:UnequipTools() else Backpack.handleInput(job.key, "equip") end
+				A.putCount = (A.putCount or 0) + 1
+				-- One more tap of the key right after this would take the rod straight back out.
+				from = os.clock()
+				while A.alive and os.clock() - from < 0.6 do
+					task.wait()
+					if job.key == "rod" and heldRod() == tool then hum:UnequipTools() end
+				end
+			end)
+			if not ok then log("put away error", e) end
+			A.putAway = nil
+		end)
+	end
+
+	table.insert(conns, UIS.InputBegan:Connect(function(input)
+		if UIS:GetFocusedTextBox() then return end
+		local kind = input.UserInputType
+		local slot = SLOT[input.KeyCode]
+		if not slot and (kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch) then slot = clicked(input.Position) end
+		if slot then press(slot) end
+	end))
+end
+A.buildPutAway()
 
 local stats = ui:Tab("Stats")
 local session = stats:Section("This session")
