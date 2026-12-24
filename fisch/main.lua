@@ -61,6 +61,7 @@ local cfg = {
 	reel = true,
 	pull = true,     -- harpoon minigame
 	pullRate = 5,    -- harpoon clicks per second
+	bestRod = true,  -- the Bestiary tab equips your best rod for the water
 	bossMoves = true, -- leave attacks, take prizes and drop the Black Fairy's sword while reeling
 	natural = true,  -- vary casts, catches and timing like a person
 	perfectCatch = 70, -- percent of catches that stay perfect while natural is on
@@ -3677,10 +3678,18 @@ do
 		end
 		return set
 	end
+	-- Pearls sit in no water of their own, they come out of Clams.
+	function A.comesFrom(name)
+		local hint = FishLib[name] and FishLib[name].Hint
+		local from = hint and tostring(hint):match("^From catching (.-)%.?$")
+		if not from then return nil end
+		return FishLib[from] and from or FishLib[from:gsub("s$", "")] and (from:gsub("s$", "")) or nil
+	end
 	-- Why a missing fish does not come here, or nil.
 	function A.whyNot(name, bites, by)
 		if by[name] then return nil end
 		if A.cageOnly(name) then return "Crab cage" end
+		if A.comesFrom(name) then return "Comes from " .. A.comesFrom(name) end
 		if bites and not bites[name] then return "Not in this water" end
 		return nil
 	end
@@ -3690,6 +3699,104 @@ do
 	-- Where a fish bites: { text, best, pos, here }. The game loads fishing water only around you, so far water gives its place.
 	local Rods = require(RS.shared.modules.library.rods)
 	local CrabPools = require(RS.shared.modules.library.fish.zones.crabzone)
+	local RodEnchants = require(RS.shared.modules.library.rods.enchants)
+	local equipCall = require(RS.packages.Net):RemoteFunction("Rod/Equip")
+	-- Your best rod for these waters. Some water snaps weak lines and some takes only a few rods, so the strongest rod is not always it.
+	function A.bestRod(waters, kg)
+		local need, lists = 0, {}
+		for _, w in waters do
+			local z = Pools[w]
+			if z then
+				need = math.max(need, tonumber(z.RequiredDurability) or 0)
+				if z.ExclusiveRods and z.ExclusiveRods.AllowedRods then table.insert(lists, z.ExclusiveRods.AllowedRods) end
+			end
+		end
+		local best, top
+		for name in Data.PlayerDataReplicator:TryIndex({ "Rods" }) or {} do
+			local fits = Rods[name] ~= nil
+			for _, allowed in lists do fits = fits and table.find(allowed, name) ~= nil end
+			if not fits then continue end
+			local ok, stats = pcall(function() return Fishing:GetRodStats(player, name) end)
+			local ok2, boosts = pcall(function() return RodEnchants:GetStatBoostsForPlayer(player, name) end)
+			if not ok or type(stats) ~= "table" then stats = Rods[name] end
+			local function get(key)
+				local a, b = stats[key], ok2 and type(boosts) == "table" and boosts[key]
+				return (type(a) == "number" and a or 0) + (type(b) == "number" and b or 0)
+			end
+			if get("Durability") < need then continue end
+			-- Rare fish per second. A lower LureSpeed bites sooner, and shaking plus reeling takes about 5 s either way.
+			local lure = math.clamp(get("LureSpeed") - get("Lure"), 0, 120)
+			local score = (1 + math.max(get("Luck"), 0) / 100) / (5 + lure / 5)
+			-- A rod that does not hold the fish loses to every rod that does.
+			if get("Strength") < (kg or 0) then score = -1 / (1 + math.max(get("Strength"), 0)) end
+			if not top or score > top then best, top = name, score end
+		end
+		return best, need
+	end
+	-- Swaps to the best rod for these fish in the water around you. Never while a line is out.
+	function A.useBestRod(set)
+		local char, root = player.Character, player.Character and player.Character.PrimaryPart
+		if not cfg.bestRod or not root then return false end
+		local waters, kg, near, gap = {}, 0, nil, nil
+		for _, z in workspace.zones.fishing:GetChildren() do
+			local pool = z:IsA("BasePart") and Pools[z.Name] and Pools[z.Name].Pool
+			if pool then
+				local p, half = z.CFrame:PointToObjectSpace(root.Position), z.Size / 2
+				local off = Vector3.new(math.max(math.abs(p.X) - half.X, 0), math.max(math.abs(p.Y) - half.Y, 0), math.max(math.abs(p.Z) - half.Z, 0)).Magnitude
+				if off < 60 then
+					local wanted = false
+					for _, fish in pool do
+						local f = set[fish] and FishLib[fish]
+						if f then
+							wanted = true
+							kg = math.max(kg, f.WeightPool and f.WeightPool[1] / 10 or 0)
+						end
+					end
+					if wanted then
+						if not table.find(waters, z.Name) then table.insert(waters, z.Name) end
+						if not gap or off < gap then near, gap = z.Name, off end
+					end
+				end
+			end
+		end
+		if not near then return false end
+		local best, need = A.bestRod(waters, kg)
+		if not best then best, need = A.bestRod({ near }, kg) end
+		local now = player:GetAttribute("CurrentRod")
+		if not best then
+			notify(need > 0 and string.format("%s needs a rod with %d durability", near, need) or "None of your rods works in " .. near)
+			return false
+		end
+		if best == now then return false end
+		local tool, state = heldRod()
+		if A.reel or A.charging or state and state.Value > READY or player:GetAttribute("RodEquipInProgress") then return false end
+		player:SetAttribute("RodEquipInProgress", true)
+		pcall(function() equipCall:InvokeServer(best) end)
+		player:SetAttribute("RodEquipInProgress", false)
+		local t0 = os.clock()
+		while player:GetAttribute("CurrentRod") ~= best and os.clock() - t0 < 3 do task.wait(0.1) end
+		local done = player:GetAttribute("CurrentRod") == best
+		log("best rod", best, "for", table.concat(waters, ", "), done and "equipped" or "refused")
+		if not done then return false end
+		notify("Equipped " .. best)
+		if tool and player.Character == char then
+			local new
+			while os.clock() - t0 < 5 and not new do
+				new = char:FindFirstChild(best) or player.Backpack:FindFirstChild(best)
+				task.wait(0.1)
+			end
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if new and hum and new.Parent ~= char then hum:EquipTool(new) end
+		end
+		return true
+	end
+	-- True when one of your rods holds that weight.
+	local function holds(kg)
+		for name in Data.PlayerDataReplicator:TryIndex({ "Rods" }) or {} do
+			if Rods[name] and (tonumber(Rods[name].Strength) or 0) >= kg then return true end
+		end
+		return false
+	end
 	function A.whereTo(name)
 		local f, root = FishLib[name], player.Character and player.Character.PrimaryPart
 		if not f or not root then return nil end
@@ -3702,7 +3809,7 @@ do
 		local cage = A.cageOnly(name)
 		-- The game never lets a rod catch a fish whose lightest weight is above the rod's limit.
 		local rod = Rods[player:GetAttribute("CurrentRod")]
-		if not cage and rod and tonumber(rod.Strength) and f.WeightPool and f.WeightPool[1] / 10 > rod.Strength then
+		if not cage and rod and tonumber(rod.Strength) and f.WeightPool and f.WeightPool[1] / 10 > rod.Strength and not (cfg.bestRod and holds(f.WeightPool[1] / 10)) then
 			out.best = string.format("Your rod holds %s kg, this needs %s kg", commas(rod.Strength), commas(f.WeightPool[1] / 10))
 			out.weak = true
 		end
@@ -3718,8 +3825,11 @@ do
 		end
 
 		local names = {}
+		local source = A.comesFrom(name)
+		local sought = source or name
+		if source then out.best = "Comes out of " .. source .. "s, fish for those" end
 		for zone, z in cage and CrabPools or Pools do
-			if type(z) == "table" and z.Pool and table.find(z.Pool, name) then names[zone] = type(z.DisplayName) == "string" and z.DisplayName or zone end
+			if type(z) == "table" and z.Pool and table.find(z.Pool, sought) then names[zone] = type(z.DisplayName) == "string" and z.DisplayName or zone end
 		end
 		-- The closest water wins. In the same water, a patch that favours this fish comes first and other fish's patches last.
 		local pick, cost
@@ -3730,7 +3840,7 @@ do
 				local p, half = z.CFrame:PointToObjectSpace(root.Position), z.Size / 2
 				local off = Vector3.new(math.max(math.abs(p.X) - half.X, 0), math.max(math.abs(p.Y) - half.Y, 0), math.max(math.abs(p.Z) - half.Z, 0)).Magnitude
 				local patch = z:FindFirstChild("Abundance")
-				local c = math.max(off - 60, 0) + (patch and (tostring(patch.Value) == name and 0 or 2) or 1)
+				local c = math.max(off - 60, 0) + (patch and (tostring(patch.Value) == sought and 0 or 2) or 1)
 				if not cost or c < cost then pick, cost, out.off, out.water = z, c, off, names[key] end
 			end
 		end
@@ -3770,7 +3880,10 @@ do
 			for _, n in list do
 				for _, z in workspace.zones.player:GetChildren() do
 					if z.Name == n[1] and z:IsA("BasePart") and (not out.pos or (z.Position - root.Position).Magnitude < (out.pos - root.Position).Magnitude) then
-						out.pos, out.water, out.place = z.Position, n[2], z.Name
+						-- These boxes reach far up, so their middle hangs in the sky. The arrow goes to sea level inside the box.
+						local p, low = z.Position, z.Position.Y - z.Size.Y / 2
+						if p.Y > 132 and low <= 132 then p = Vector3.new(p.X, 132, p.Z) end
+						out.pos, out.water, out.place = p, n[2], z.Name
 					end
 				end
 			end
@@ -3808,6 +3921,14 @@ do
 		if not rod then
 			h.note = "Looking for fish"
 			return task.wait(0.5)
+		end
+		if cfg.bestRod and os.clock() > (h.nextRod or 0) then
+			local _, state = heldRod()
+			if not (A.reel or A.charging or state and state.Value > READY) then
+				h.nextRod = os.clock() + 15
+				A.forceCast = false
+				if A.useBestRod(h.only) then return end
+			end
 		end
 		if rod.Parent ~= h.char then
 			h.hum:UnequipTools()
@@ -5605,9 +5726,16 @@ do
 	A.controls.anyFish = box
 	local card = where:Card({ callback = function() A.pickFish(nil) end })
 	local go = where:Action({ text = "Go there", callback = function()
-		if pick then task.spawn(A.goFish, pick) end
+		local fish = pick
+		if not fish then return end
+		task.spawn(function()
+			A.goFish(fish)
+			local at = A.alive and A.whereTo(fish)
+			if at and at.here and at.zone and not A.cageOnly(fish) then A.useBestRod({ [A.comesFrom(fish) or fish] = true }) end
+		end)
 	end })
 	A.controls.go = go
+	A.controls.bestRod = where:Toggle({ name = "Equip the best rod", desc = "Go there and Complete this area switch to your best rod for that water", value = cfg.bestRod, callback = bind("bestRod") })
 	local listSection = tab:Section("Still missing, click one")
 	local list = listSection:Picks({ max = 24, empty = "Nothing to show", callback = function(name)
 		A.pickFish(name ~= pick and name or nil)
@@ -5635,6 +5763,8 @@ do
 		box:Set(name or "")
 		showPick()
 		refresh()
+		local at = A.whereNow
+		if name and at and at.here and at.zone and not A.cageOnly(name) then task.spawn(A.useBestRod, { [A.comesFrom(name) or name] = true }) end
 	end
 	A.controls.missing = list
 	local nextLook = 0
