@@ -7827,6 +7827,16 @@ function A.buildPutAway()
 		return not player.PlayerGui:FindFirstChild("reel") and not A.charging
 	end
 
+	-- When each tool came out, so the press that takes the rod out does not count as putting it away.
+	local outAt = setmetatable({}, { __mode = "k" })
+	local function watch(char)
+		table.insert(conns, char.ChildAdded:Connect(function(c)
+			if c:IsA("Tool") then outAt[c] = os.clock() end
+		end))
+	end
+	if player.Character then watch(player.Character) end
+	table.insert(conns, player.CharacterAdded:Connect(watch))
+
 	local function press(slot)
 		local tool = heldRod()
 		local key = tool and cfg.cast and not A.hunting and Backpack.getHotbarSlotKey(slot)
@@ -7835,14 +7845,14 @@ function A.buildPutAway()
 			A.putAway.key = key
 			return
 		end
-		local job = { key = key }
+		local job, began = { key = key }, os.clock()
 		A.putAway = job
 		task.spawn(function()
 			local ok, e = pcall(function()
 				-- When the game takes the press by itself, the rod is gone a moment later.
 				local from = os.clock()
 				while heldRod() == tool and os.clock() - from < 0.2 do task.wait() end
-				if heldRod() ~= tool then return end
+				if heldRod() ~= tool or (outAt[tool] or 0) > began - 0.3 then return end
 				if not free() then
 					wake()
 					notify(key == "rod" and "Rod goes away after this catch" or "Switching after this catch")
