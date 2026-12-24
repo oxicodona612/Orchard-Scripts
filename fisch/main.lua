@@ -1595,9 +1595,9 @@ end
 -- The game draws every place from its own seeded dice, so a copy of the dice tells the place at the warning.
 -- An area is a range on the bar with a time window, in the reel's own clock, which runs faster with the reel speed.
 -- cost is in progress points. center areas look at the middle of your bar, the others at its edges.
-A.areas = {}
+A.bossAreas = {}
 do
-	local W = A.areas
+	local W = A.bossAreas
 	W.CENTER = table.create(STEPS, 0.5)
 
 	function W.add(rec, name, lo, hi, after, waits, cost, more)
@@ -1960,8 +1960,8 @@ local function steer(r, rec)
 	if not r.active or rod.Disabled or rod.Paused or r.barSize >= r.maxBarPosition - r.minBarPosition then return end
 	local dodge = cfg.bossMoves
 	local free, flee = dodge and rec.free, dodge and rec.flee
-	local hits = dodge and A.areas.ahead(r, rec) or nil
-	local path = free and A.areas.CENTER or fishPath(r)
+	local hits = dodge and A.bossAreas.ahead(r, rec) or nil
+	local path = free and A.bossAreas.CENTER or fishPath(r)
 	local bestDir, best = rod.CurrentInputDirection, math.huge
 	for _, first in { bestDir, -bestDir } do
 		for _, plan in PLANS do
@@ -2023,7 +2023,7 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
-	r.OnLoad:Connect(function() A.areas.attach(r, rec) end)
+	r.OnLoad:Connect(function() A.bossAreas.attach(r, rec) end)
 	r.OnRenderStep:Connect(function(dt)
 		rec.now += dt
 		rec.dt += (math.min(dt, 0.3) - rec.dt) * 0.1
