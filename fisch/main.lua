@@ -78,6 +78,8 @@ local cfg = {
 	huntWalls = false, -- auto harpoon also takes fish behind walls
 	worth = true,    -- inventory worth beside your money
 	mintWorth = true, -- what your event fish are worth in Peppermints
+	cageAuto = false, -- claim crab cages as they fill
+	cageCount = 200, -- crab cages placed at once, 200 = all
 	sellButton = true, -- Sell all button beside the inventory worth
 	hookName = true, -- names the fish on your line above the reel bar
 	swim = true,     -- fast swim
@@ -4707,6 +4709,368 @@ A.controls.pullRate = pace:Slider({
 	format = function(v) return string.format("%g/s", v) end,
 	callback = bind("pullRate"),
 })
+
+-- Crab cages. Placing and claiming are one server call each, so both run without the mouse.
+-- Every spot passes the game's own reach, room and water checks first. The pace follows what the server accepts.
+function A.buildCages()
+	local C = require(RS.client.legacyControllers.CrabCageController)
+	local Rules = require(RS.shared.modules.SharedCrabCage)
+	local kinds = require(RS.shared.modules.library.crabcages)
+	local net = require(RS.packages.Net)
+	local placeCall, claimCall = net:RemoteFunction("CrabCage/Place"), net:RemoteFunction("CrabCage/Claim")
+	local REACH = Rules.Constants.PLACE_RANGE - 1
+	local ALL = 200
+	local K = { state = "Idle", gap = Rules.Constants.PLACE_INTERVAL, claimGap = 0.1, placed = 0, claimed = 0 }
+	A.cages = K
+
+	local function stack(name)
+		local n = 0
+		for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
+			if item.name == name then n += item.sub and item.sub.Stack or 1 end
+		end
+		return n
+	end
+	-- The cage in your hand, or the strongest one you carry.
+	local function pickTool()
+		local char = player.Character
+		local held = char and char:FindFirstChildOfClass("Tool")
+		if held and kinds.byName[held.Name] then return held end
+		local best
+		for _, t in player.Backpack:GetChildren() do
+			local k = kinds.byName[t.Name]
+			if k and (not best or (k.Durability or 0) + (k.Luck or 0) > (kinds.byName[best.Name].Durability or 0) + (kinds.byName[best.Name].Luck or 0)) then best = t end
+		end
+		return best
+	end
+
+	local GRID = {}
+	for x = -15, 15, 3 do
+		for z = -15, 15, 3 do
+			if x * x + z * z <= REACH * REACH then table.insert(GRID, Vector3.new(x, 0, z)) end
+		end
+	end
+	table.sort(GRID, function(a, b) return a.Magnitude < b.Magnitude end)
+	local down = RaycastParams.new()
+	down.FilterType = Enum.RaycastFilterType.Include
+	down.FilterDescendantsInstances = { workspace.zones.fishing }
+	-- Free water around you, nearest first. The second value is the game's own reason when there is none.
+	local function spots(id)
+		local from, list, why = player.Character.PrimaryPart.Position, {}, "Stand closer to the water"
+		for _, o in GRID do
+			for _, up in { 14, 6, 1 } do
+				local hit = workspace:Raycast(from + o + Vector3.new(0, up, 0), Vector3.new(0, -up - 16, 0), down)
+				if hit and hit.Normal.Y > 0.1 and (hit.Position - from).Magnitude <= REACH then
+					local cf = Rules:RoundCFrame(hit.Position, CFrame.lookAt(hit.Position, from))
+					local ok, no = Rules:OccupancyCheck(cf)
+					if ok then ok, no = Rules:FindZone(cf, id) end
+					if ok then
+						table.insert(list, cf)
+						break
+					end
+					why = no or why
+				end
+			end
+		end
+		return list, why
+	end
+	K.spots = spots
+
+	-- Runs calls side by side. next() gives a job or nil, call(job) returns accepted and the server's words.
+	local function pump(key, floor, nextJob, call, going)
+		local flying, wins, losses, said, stop = 0, 0, 0, nil, false
+		while going() and not stop do
+			if flying >= 5 then
+				task.wait()
+				continue
+			end
+			local job = nextJob(flying)
+			if not job then
+				if flying == 0 then break end
+				task.wait()
+				continue
+			end
+			flying += 1
+			task.spawn(function()
+				local settled = false
+				local function close(ok, text)
+					if settled then return end
+					settled = true
+					flying -= 1
+					if ok then
+						wins, losses = wins + 1, 0
+						if wins % 5 == 0 then K[key] = math.max(K[key] * 0.8, floor) end
+					else
+						losses += 1
+						said = text or said
+						K[key] = math.min(K[key] * 1.5, 0.6)
+						if losses >= 6 then stop = true end
+					end
+				end
+				task.delay(6, close, false, "The server did not answer")
+				local fine, ok, text = pcall(call, job)
+				if not fine then log("cage call error", ok) end
+				close(fine and ok, fine and text or nil)
+			end)
+			task.wait(K[key])
+		end
+		local t0 = os.clock()
+		while flying > 0 and os.clock() - t0 < 6 do task.wait() end
+		return wins, stop and said or nil, said
+	end
+
+	-- Lets a catch finish and holds the next cast until the cages are done.
+	local function settled()
+		local block, char, hum = travelBlock()
+		if block ~= "Finish your catch first" then return block, char, hum end
+		K.hold = A.putAway or {}
+		A.putAway = K.hold
+		notify("Starts after this catch")
+		local t0 = os.clock()
+		while block == "Finish your catch first" and K.on and A.alive and os.clock() - t0 < 60 do
+			task.wait()
+			block, char, hum = travelBlock()
+		end
+		wake()
+		return block, char, hum
+	end
+
+	local place, collect
+	local function finish(ok, text)
+		K.busy, K.on = nil, false
+		if K.hold and A.putAway == K.hold then A.putAway = nil end
+		K.hold = nil
+		if not A.alive then return end
+		wake()
+		place:Set("Place")
+		collect:Set("Collect")
+		if not ok then
+			log("cage error", text)
+			text = "Something broke, see the console"
+		end
+		K.state = text
+		notify(text)
+		log("cages: " .. text)
+	end
+	local function start(kind, button, fn)
+		if K.busy then
+			K.on = false
+			return
+		end
+		K.busy, K.on = kind, true
+		button:Set("Stop")
+		task.spawn(function()
+			wake()
+			finish(pcall(fn))
+		end)
+	end
+
+	local function placeAll()
+		local block, char, hum = settled()
+		if block then return block end
+		if A.travelling or A.selling then return "Wait until you arrive" end
+		if not Rules.Constants.ALLOWED_STATES[hum:GetState()] then return "Stand on firm ground first" end
+		local tool = pickTool()
+		if not tool then return "You carry no crab cages" end
+		local name, id = tool.Name, kinds.byName[tool.Name].Id
+		local free, why = spots(id)
+		if #free == 0 then return why end
+		local before = char:FindFirstChildOfClass("Tool")
+		if before ~= tool then hum:EquipTool(tool) end
+		task.wait(0.35)
+		wake()
+		local have = stack(name)
+		local want = cfg.cageCount >= ALL and have or math.min(cfg.cageCount, have)
+		local sent, done, turn, from, again = 0, 0, 0, char.PrimaryPart.Position, {}
+		local t0 = os.clock()
+		local _, dead, said = pump("gap", 0.08, function(flying)
+			if done + flying >= want then return nil end
+			-- You walked, so the spots around you are other ones now.
+			if (char.PrimaryPart.Position - from).Magnitude > 1.5 then
+				from, turn = char.PrimaryPart.Position, 0
+				free, again = spots(id), {}
+			end
+			local job = table.remove(again)
+			if job then return job end
+			if #free == 0 then return nil end
+			-- Cages do not block each other, so a full round starts over at the first spot.
+			turn = turn % #free + 1
+			return free[turn]
+		end, function(cf)
+			local ok, text = placeCall:InvokeServer(cf, id)
+			sent += 1
+			if ok then
+				done += 1
+				K.placed += 1
+			elseif #again < 5 then
+				table.insert(again, cf)
+			end
+			return ok, text
+		end, function()
+			return K.on and A.alive and hum.Health > 0 and tool.Parent == char
+		end)
+		K.took = os.clock() - t0
+		log(string.format("cages: %d calls, %d placed in %.1f s, pace %.2f s, last words %s", sent, done, K.took, K.gap, tostring(said)))
+		if hum.Health > 0 and tool.Parent == char or not tool.Parent then
+			hum:UnequipTools()
+			if before and before ~= tool and before.Parent == player.Backpack then hum:EquipTool(before) end
+		end
+		if done == 0 then return dead or said or "No cage placed" end
+		return string.format("Placed %d cages in %.1f s%s", done, K.took, dead and ". " .. dead or "")
+	end
+
+	local function ready()
+		local root, list = player.Character and player.Character.PrimaryPart, {}
+		for _, c in C.ActiveCages do
+			if c.data.s == Rules.CageState.Claimable and not c.pending then table.insert(list, c) end
+		end
+		if root then
+			table.sort(list, function(a, b) return (a.pos.Position - root.Position).Magnitude < (b.pos.Position - root.Position).Magnitude end)
+		end
+		return list
+	end
+	local function near(c, reach)
+		local root = player.Character and player.Character.PrimaryPart
+		return root ~= nil and (c.pos.Position - root.Position).Magnitude <= reach
+	end
+	-- The same steps the game takes when you hold E on a cage.
+	local function claim(c)
+		c.pending = "claim"
+		local shown = c.model ~= nil
+		if shown then C:RemoveModel(c) end
+		local ok, text = claimCall:InvokeServer(c.id)
+		if ok then
+			K.claimed += 1
+		else
+			c.pending = nil
+			if shown then
+				wake()
+				C:AddModel(c)
+			end
+		end
+		return ok, text
+	end
+	local function claimAll(list, going)
+		local i = 0
+		return pump("claimGap", 0.05, function()
+			i += 1
+			return list[i]
+		end, claim, going)
+	end
+
+	local function collectAll()
+		local list = ready()
+		if #list == 0 then return next(C.ActiveCages) and "No cage is ready yet" or "You have no cages out" end
+		local function going() return K.on and A.alive end
+		local t0, got, words = os.clock(), 0, nil
+		local close, far = {}, {}
+		for _, c in list do table.insert(near(c, REACH) and close or far, c) end
+		if #close > 0 then
+			local n, dead, said = claimAll(close, going)
+			got, words = got + n, said
+			if dead then return string.format("Collected %d. %s", got, dead) end
+		end
+		-- One far cage shows whether the server lets you claim from here.
+		if #far > 0 and K.remote == nil and going() then
+			local ok, text = claim(far[1])
+			K.remote = ok and true or false
+			log("far claim:", tostring(ok), tostring(text))
+			if ok then got += 1 table.remove(far, 1) end
+		end
+		if #far > 0 and K.remote and going() then
+			local n, _, said = claimAll(far, going)
+			got, words, far = got + n, said or words, {}
+		end
+		local skipped = 0
+		if #far > 0 and going() then
+			local block, char, hum = settled()
+			if block or A.travelling or A.selling then return string.format("Collected %d. For the rest: %s", got, block or "wait until you arrive") end
+			A.travelling = true
+			local root = char.PrimaryPart
+			local goHome, hadFloor = rememberPlace(root), floorUnder(root)
+			local first = goHome()
+			local fine, e = pcall(function()
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.Anchored = true
+				while #far > 0 and going() and hum.Health > 0 do
+					local c = table.remove(far, 1)
+					if c.data.s ~= Rules.CageState.Claimable or c.pending or not C.ActiveCages[c.id] then continue end
+					local at = c.pos.Position + Vector3.new(0, 5, 0)
+					if A.barred(at, first.Position) or A.deadly(at) then
+						skipped += 1
+						continue
+					end
+					-- Held in the air above the cages, so you never touch the water.
+					char:PivotTo(CFrame.new(at) * root.CFrame.Rotation)
+					task.wait(0.35)
+					wake()
+					local here = { c }
+					for i = #far, 1, -1 do
+						if near(far[i], REACH) then table.insert(here, table.remove(far, i)) end
+					end
+					local n, dead, said = claimAll(here, going)
+					got, words = got + n, said or words
+					if dead then break end
+				end
+			end)
+			if not fine then log("cage trip error", e) end
+			wake()
+			if hum.Health > 0 then settle(char, root, goHome, hadFloor, first) end
+			root.Anchored = false
+			A.travelling = false
+		end
+		local text = got > 0 and string.format("Collected %d cages in %.1f s", got, os.clock() - t0) or words or "The server gave you nothing"
+		if skipped > 0 then text ..= string.format(". %d sit in a guarded or deadly area", skipped) end
+		return text
+	end
+	K.collectAll, K.placeAll = collectAll, placeAll
+
+	local box = fishing:Section("Crab cages")
+	place = box:Button({ name = "Place cages", desc = "Fills the water around you with your cages", text = "Place", callback = function() start("place", place, placeAll) end })
+	collect = box:Button({ name = "Collect cages", desc = "Claims every ready cage, wherever it is", text = "Collect", callback = function() start("collect", collect, collectAll) end })
+	A.controls.cagePlace, A.controls.cageCollect = place, collect
+	A.controls.cageAuto = box:Toggle({ name = "Auto collect", desc = "Claims cages as they fill, without moving you", value = cfg.cageAuto, callback = bind("cageAuto") })
+	A.controls.cageCount = box:Slider({ name = "Cages to place", desc = "Uses the cage in your hand, or your best one", min = 5, max = ALL, step = 5, value = cfg.cageCount,
+		format = function(v) return v >= ALL and "All" or tostring(v) end, callback = bind("cageCount") })
+	local sOut, sHeld, sBait = box:Info({ name = "Cages out", value = "0" }), box:Info({ name = "Cages carried", value = "0" }), box:Info({ name = "Bait for them", value = "None" })
+
+	task.spawn(function()
+		local err
+		while A.alive do
+			wake()
+			local ok, e = pcall(function()
+				local full = ready()
+				if cfg.cageAuto and not K.busy and #full > 0 then
+					local list = {}
+					for _, c in full do
+						if K.remote or near(c, REACH) then table.insert(list, c) end
+					end
+					if #list > 0 then
+						K.busy, K.on = "auto", true
+						local fine, no = pcall(claimAll, list, function() return A.alive and cfg.cageAuto end)
+						K.busy, K.on = nil, false
+						if not fine then error(no) end
+						wake()
+					end
+				end
+				if not (ui.window.Visible and ui.current == fishing) then return end
+				local out = 0
+				for _ in C.ActiveCages do out += 1 end
+				sOut:Set(string.format("%d, %d ready", out, #full))
+				local tool = pickTool()
+				sHeld:Set(tool and string.format("%d %s", stack(tool.Name), (tool.Name:gsub(" Crab Cage", ""):gsub("^Crab Cage$", "normal"))) or "None")
+				local bait = workspace.PlayerStats[player.Name].T[player.Name].Stats.bait
+				local left = bait:FindFirstChild("bait_" .. bait.Value)
+				sBait:Set(left and left.Value > 0 and string.format("%s x%s", bait.Value, commas(left.Value)) or "None")
+			end)
+			if not ok and err ~= e then
+				err = e
+				log("cage loop error", e)
+			end
+			task.wait(0.5)
+		end
+	end)
+end
+A.buildCages()
 
 A.radarTab = ui:Tab("Radar")
 local radar = A.radarTab:Section("Fish zones")
