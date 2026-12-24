@@ -61,6 +61,7 @@ local cfg = {
 	reel = true,
 	pull = true,     -- harpoon minigame
 	pullRate = 5,    -- harpoon clicks per second
+	tourHurt = {},   -- areas that hurt you during Auto complete, skipped for a day
 	bestRod = true,  -- the Bestiary tab equips your best rod for the water
 	bossMoves = true, -- leave attacks, take prizes and drop the Black Fairy's sword while reeling
 	natural = true,  -- vary casts, catches and timing like a person
@@ -6126,6 +6127,7 @@ function A.buildTour()
 			root.CFrame = CFrame.lookAt(root.Position, Vector3.new(s.look.X, root.Position.Y, s.look.Z))
 			A.forceCast = true
 			local good, misses, checked, quietSince, was = 0, 0, false, os.clock(), 0
+			local casts, reels = A.casts, #A.history
 			while A.alive and not T.stop and not T.hurt and os.clock() - t0 < seconds do
 				task.wait(0.2)
 				local n = left(set)
@@ -6137,6 +6139,15 @@ function A.buildTour()
 					continue
 				end
 				if state.Value ~= was then was, quietSince = state.Value, os.clock() end
+				-- Casts that end without a fish mean the server turns this spot down.
+				if #A.history ~= reels then
+					casts, reels = A.casts, #A.history
+				elseif A.casts - casts >= 5 then
+					local bobber = tool:FindFirstChild("bobber")
+					log("auto complete, 5 casts without a fish from", tostring(root.Position), "bobber", bobber and tostring(bobber.Position) or "none")
+					good = 0
+					break
+				end
 				if state.Value <= READY then
 					checked = false
 					-- Nothing goes out from here, so the next spot is tried.
@@ -6188,7 +6199,11 @@ function A.buildTour()
 			if T.hurt or not hum or hum.Health <= 0 then
 				A.forceCast = false
 				T.hurts += 1
-				if T.area then T.skip[T.area] = true end
+				if T.area then
+					T.skip[T.area] = true
+					cfg.tourHurt[T.area] = os.time()
+					save()
+				end
 				log("auto complete, hurt in", T.area or "?", "times", T.hurts)
 				if T.hurts >= 3 then
 					T.stop = "Auto complete stopped, you got hurt 3 times"
@@ -6212,7 +6227,7 @@ function A.buildTour()
 			E.build()
 			local pick, groups
 			for _, a in E.sorted("Easy") do
-				if a.open and a.go and a.quick > 0 and not T.skip[a.name] then
+				if a.open and a.go and a.quick > 0 and not T.skip[a.name] and os.time() - (tonumber(cfg.tourHurt[a.name]) or 0) > 86400 then
 					local by, any = {}, false
 					for name in a.set do
 						local water = E.fish[name] and E.fish[name].water
