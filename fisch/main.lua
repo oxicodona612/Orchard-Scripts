@@ -7548,6 +7548,9 @@ function A.buildAppraise()
 	end
 	table.sort(pool, function(a, b) return a.name < b.name end)
 	P.pool = pool
+	-- A rolled mutation changes the price of the next try.
+	P.extra = 1
+	for _, m in pool do P.extra += 0.07 * m.chance / weight * (m.worth - 1) end
 	for name in cfg.appraiseFor do
 		local known = false
 		for _, m in pool do known = known or m.name == name end
@@ -7565,6 +7568,39 @@ function A.buildAppraise()
 		local link = tool and tool:FindFirstChild("link")
 		if not link then return nil end
 		return link.Value, Inventory:TryIndex({ "Inventory", link.Value })
+	end
+	-- One try costs 30% of what the item sells for. Shiny, Sparkling and Alpha stay on it and raise that,
+	-- so the likely total counts how soon each of them shows up. Returns the cost now and the likely total.
+	local STICKY = { { "Shiny", 0.01 }, { "Sparkling", 0.01 }, { "Alpha", 0.001 } }
+	local function costs(item, odds)
+		local test = table.clone(item)
+		test.sub = table.clone(item.sub)
+		test.sub.Stack = 1
+		local function price()
+			local ok, p = pcall(Fishing.SellFish, Fishing, player, test, true)
+			return ok and p or 0
+		end
+		local now = math.round(price() * 0.3)
+		test.sub.Mutation = nil
+		local base = price()
+		if base <= 0 or odds <= 0 then return now end
+		local terms = { { 1, 1 - odds } }
+		for _, k in STICKY do
+			if not test.sub[k[1]] then
+				test.sub[k[1]] = true
+				local times = price() / base
+				test.sub[k[1]] = nil
+				local more = {}
+				for _, t in terms do
+					table.insert(more, { t[1] * times, t[2] })
+					table.insert(more, { t[1] * (1 - times), t[2] * (1 - k[2]) })
+				end
+				terms = more
+			end
+		end
+		local tries = 0
+		for _, t in terms do tries += t[1] / (1 - t[2]) end
+		return now, base * 0.3 * tries * P.extra
 	end
 	local function appraiser()
 		local root = rootOf(player)
@@ -7712,6 +7748,7 @@ function A.buildAppraise()
 		format = function(v) return commas(v) .. " C$" end, callback = bind("appraiseMax"),
 	})
 	local sState, sTries, sOdds = top:Info({ name = "Now", value = "Idle" }), top:Info({ name = "Tries and cost", value = "0" }), top:Info({ name = "Chance per try", value = "Pick one" })
+	local sCost, sTotal = top:Info({ name = "Cost per try now", value = "Hold a fish" }), top:Info({ name = "Average cost to get it", value = "Hold a fish" })
 	local want = tab:Section("Mutations you want, click to turn on or off")
 	A.controls.appraiseBox = want:Input({ placeholder = "Type a mutation name", value = "", callback = function(s) typed = plain(s) end })
 	local picks = want:Picks({ max = 40, empty = "An Appraiser cannot give that one", callback = function(name)
@@ -7738,6 +7775,17 @@ function A.buildAppraise()
 		sState:Set(P.busy and "Last: " .. P.last or #P.state < 22 and P.state or "Stopped")
 		sTries:Set(string.format("%s, %s C$", commas(P.tries), commas(P.spent)))
 		sOdds:Set(odds > 0 and "1 in " .. commas(1 / odds) or "Pick one")
+		-- Between two tries your hand is empty for a moment, so the last numbers stay up while it runs.
+		local _, item = held()
+		if item and item.sub and FishLib[item.name] then
+			local now, total = costs(item, odds)
+			P.costNow, P.costTotal = now, total
+			sCost:Set(commas(now) .. " C$")
+			sTotal:Set(total and commas(total) .. " C$" or "Pick one")
+		elseif not P.busy then
+			sCost:Set("Hold a fish")
+			sTotal:Set("Hold a fish")
+		end
 	end
 	task.spawn(function()
 		while A.alive do
