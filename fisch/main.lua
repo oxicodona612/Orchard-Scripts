@@ -91,6 +91,7 @@ local cfg = {
 	glideSpeed = 3,  -- times the normal glide speed
 	air = true,      -- never run out of air underwater
 	noFreeze = true, -- freezing water does not hurt you
+	poison = true,   -- keeps you out of toxic water and warns you of poison
 	jump = true,     -- jump again in the air
 	clickTp = true,  -- Ctrl + click teleport
 	skinOn = false,  -- show your rod with another look
@@ -6849,7 +6850,132 @@ do
 	})
 	A.controls.air = swim:Toggle({ name = "Endless air", desc = "Refills your air underwater before it runs out", value = cfg.air, callback = bind("air") })
 	A.controls.noFreeze = swim:Toggle({ name = "No freezing water", desc = "Icy water at the North Pole does not hurt you", value = cfg.noFreeze, callback = bind("noFreeze", A.thaw) })
+	A.controls.poison = swim:Toggle({ name = "Poison guard", desc = "Walk on toxic water, warns and pulls you out of gas", value = cfg.poison, callback = bind("poison") })
 end
+
+---------------------------------------------------------------- poison
+
+-- The server fills a poison meter while you stand in gas or toxic water. When it is full you die in about a second.
+-- The meter itself cannot be stopped from here, so this keeps you out of what fills it.
+function A.buildPoison()
+	local Meters = require(RS.client.legacyControllers.EnvironmentResourceController).ResourceData
+	local P = { rescues = 0, warned = 0 }
+	A.poison = P
+	local floor -- invisible, solid for you only, never in the way of a cast or a raycast
+	local clean = {} -- your last spots without poison, oldest first
+	local nextSpot, nextWarn, nextMask, nextRescue = 0, 0, 0, 0
+
+	-- Poison in percent and how much the server adds per second.
+	function P.level()
+		local m = Meters.ToxicFumes
+		if not m or not m.Enabled or not m.LastUpdate then return 0, 0 end
+		local passed = math.max(workspace:GetServerTimeNow() - m.LastUpdate, 0)
+		return math.clamp((m.ServerValue + passed * m.DrainRate) / m.Max * 100, 0, 100), m.DrainRate / m.Max * 100
+	end
+
+	local function over(z, p, pad)
+		local l, half = z.CFrame:PointToObjectSpace(p), z.Size / 2
+		return math.abs(l.X) < half.X + pad and math.abs(l.Z) < half.Z + pad, l.Y, half.Y
+	end
+	-- Height of the toxic water below or around this point.
+	local function toxicTop(p)
+		local top
+		for _, z in CollectionService:GetTagged("ToxicWater") do
+			if z:IsA("BasePart") then
+				local on, y, half = over(z, p, 3)
+				if on and y > -half - 2 and y < half + 80 then top = math.max(top or -math.huge, z.Position.Y + half) end
+			end
+		end
+		return top
+	end
+	local function inGas(p, pad)
+		for _, z in CollectionService:GetTagged("ToxicFumes") do
+			if z:IsA("BasePart") then
+				local on, y, half = over(z, p, pad)
+				if on and math.abs(y) < half + pad then return true end
+			end
+		end
+		return false
+	end
+	P.toxicTop, P.inGas = toxicTop, inGas
+
+	local function drop()
+		if floor then floor:Destroy() end
+		floor = nil
+	end
+	P.stop = drop
+
+	local function alert(text)
+		P.warned += 1
+		log("poison:", text)
+		task.spawn(function()
+			wake()
+			notify(text)
+			if A.rush and A.rush.soft then A.rush.soft() end
+		end)
+	end
+
+	table.insert(conns, RunService.Heartbeat:Connect(function()
+		local char = player.Character
+		local root, hum = char and char.PrimaryPart, char and char:FindFirstChildOfClass("Humanoid")
+		if not cfg.poison or not root or not hum or hum.Health <= 0 or A.hunting then return drop() end
+		local pos, now = root.Position, os.clock()
+
+		-- The floor on top of the water.
+		local top = toxicTop(pos)
+		if top and not root.Anchored then
+			if not floor then
+				floor = Instance.new("Part")
+				floor.Name, floor.Anchored, floor.CanQuery, floor.CanTouch, floor.Transparency, floor.Size = "FischFloor", true, false, false, 1, Vector3.new(10, 4, 10)
+				floor.Parent = workspace
+			end
+			floor.CFrame = CFrame.new(pos.X, top - 1, pos.Z) -- its upper side is 1 stud above the water box
+			if pos.Y < top + 1.5 then
+				root.AssemblyLinearVelocity = Vector3.zero
+				local _, yaw = root.CFrame:ToOrientation()
+				char:PivotTo(CFrame.new(pos.X, top + 4.6, pos.Z) * CFrame.Angles(0, yaw, 0))
+				P.lifts = (P.lifts or 0) + 1
+			end
+		elseif floor then
+			drop()
+		end
+
+		local level, rate = P.level()
+		if level < 1 and rate <= 0 and now > nextSpot and hum.FloorMaterial ~= Enum.Material.Air and hum.FloorMaterial ~= Enum.Material.Water and not root.Anchored and (char:GetAttribute("GasMaskEquipped") or not inGas(pos, 6)) then
+			nextSpot = now + 0.4
+			if #clean == 0 or (clean[#clean].Position - pos).Magnitude > 4 then
+				table.insert(clean, root.CFrame)
+				if #clean > 12 then table.remove(clean, 1) end
+			end
+		end
+
+		if rate > 0 and level > 3 then
+			local seconds = (100 - level) / rate
+			if now > nextWarn then
+				nextWarn = now + 6
+				alert(string.format("Poison is at %d%%, get out", level))
+			end
+			-- Moving you takes the server a moment to see, so this does not wait for the last second.
+			local back = clean[#clean]
+			if seconds < 1.1 and now > nextRescue and back and (back.Position - pos).Magnitude < 400 and not root.Anchored and not A.travelling and not A.barred(back.Position, pos) then
+				nextRescue = now + 1.5
+				table.remove(clean)
+				P.rescues += 1
+				root.AssemblyLinearVelocity = Vector3.zero
+				char:PivotTo(back + Vector3.new(0, 0.5, 0))
+				alert(string.format("Pulled you out of the poison at %d%%", level))
+			end
+		elseif not char:GetAttribute("GasMaskEquipped") and now > nextMask then
+			nextMask = now + 0.5
+			if inGas(pos, 30) then
+				nextMask = now + 25
+				alert("Poison gas ahead, put your Gas Mask on")
+			end
+		end
+	end))
+	table.insert(conns, player.CharacterAdded:Connect(function() table.clear(clean) end))
+end
+A.buildPoison()
 
 ---------------------------------------------------------------- rod looks
 
@@ -7783,6 +7909,13 @@ function A.buildAlarm(tab)
 			if math.abs(g.MasterVolume - FLOOR) < 0.01 then g.MasterVolume = R.lifted end
 		end)
 		R.lifted = nil
+	end
+	-- One quiet chime, nothing gets muted.
+	function R.soft()
+		if R.ringing then return end
+		local s = chime()
+		s.Volume = 0.5
+		s:Play()
 	end
 	function R.ring(times)
 		if R.ringing then return end
@@ -9768,6 +9901,7 @@ function A.unload()
 	if A.stopTotems then A.stopTotems() end
 	if A.appraise then A.appraise.on = false end
 	if A.stopZoom then A.stopZoom() end
+	if A.poison then A.poison.stop() end
 	hideZones()
 	hideWorth()
 	A.hideHook()
