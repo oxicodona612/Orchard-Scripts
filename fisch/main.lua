@@ -2487,10 +2487,14 @@ A.drawMap = drawMap
 local Inventory = Data.InventoryReplicator
 
 -- SellFish with true only returns the price. The backpack tooltip makes the same call. Stacks hold one weight.
+-- sellable = true counts only what a merchant takes: no favourites, and only the rarities you turned on in the
+-- game's own Auto-sell Preferences. Crates have their own switch there.
 local function inventoryWorth(sellable)
 	local total, count = 0, 0
+	local prefs = sellable and Data.PlayerDataReplicator:TryIndex({ "Settings", "autosell" }) or {}
 	for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
-		if item.sub and FishLib[item.name] and not (sellable and item.sub.Favourited) then
+		local fish = FishLib[item.name]
+		if item.sub and fish and not (sellable and (item.sub.Favourited or prefs[fish.IsCrate and "Crates" or fish.Rarity] ~= true)) then
 			local ok, price = pcall(Fishing.SellFish, Fishing, player, item, true)
 			if ok and price then
 				local n = item.sub.Stack or 1
@@ -2613,31 +2617,6 @@ local function settle(char, root, goHome, hadFloor, safe)
 	return false
 end
 
-local function allowAll()
-	local Settings = require(RS.client.legacyControllers.SettingsController)
-	local function saved() return Data.PlayerDataReplicator:TryIndex({ "Settings", "autosell" }) end
-	local all, off = {}, 0
-	for k, v in saved() or {} do
-		all[k] = true
-		if v ~= true then off += 1 end
-	end
-	if off == 0 then return true end
-	Settings:EditSetting("autosell", all)
-	local t0 = os.clock()
-	while os.clock() - t0 < 3 do
-		task.wait(0.1)
-		off = 0
-		for _, v in saved() or {} do
-			if v ~= true then off += 1 end
-		end
-		if off == 0 then
-			log("turned on every Auto-sell Preference")
-			return true
-		end
-	end
-	return false
-end
-
 -- Talks to the merchant and returns the offer and the sell option, straight from the talk menu.
 local function askMerchant(m)
 	local talk
@@ -2669,7 +2648,7 @@ function A.sellAll(look)
 	A.selling = true
 	local ok, sold, why = pcall(function()
 		local expect = inventoryWorth(true)
-		if expect <= 0 then return false, "Nothing to sell, favourites stay" end
+		if expect <= 0 then return false, "Your sell preferences keep everything you carry" end
 		-- Lets a catch finish first. Auto cast waits while A.selling is on.
 		local t0 = os.clock()
 		local block, char, hum = travelBlock()
@@ -2680,7 +2659,6 @@ function A.sellAll(look)
 		if block then return false, block end
 		-- The trip back would land in an area the game guards against teleports.
 		if guarded(char.PrimaryPart.Position) then return false, "Leave this area first, the game guards it" end
-		if not allowAll() then return false, "The game did not save the sell setting, nothing sold" end
 
 		local root = char.PrimaryPart
 		local world = require(RS.client.legacyControllers.WorldController):GetCurrentWorldIndex()
@@ -2733,6 +2711,15 @@ function A.sellAll(look)
 				if not sell then continue end
 				if look then
 					result, message = true, offer
+					return
+				end
+				-- A higher offer means the merchant takes more than your preferences allow.
+				if not offer then
+					message = "The merchant's price was not readable, nothing sold"
+					return
+				end
+				if offer > expect * 1.02 + 100 then
+					message = string.format("The merchant wants %s C$ of fish, your preferences allow %s. Nothing sold", commas(offer), commas(expect))
 					return
 				end
 				if offer == 0 then
@@ -6290,7 +6277,7 @@ function A.buildSides(E)
 		end })
 	end
 	tab:Section("Good to know"):Notes({ max = 8 }):Set({
-		"Do not sell event fish until these are done. Sell all sells everything except your favorites.",
+		"Do not sell event fish until these are done. Sell all follows your Auto-sell Preferences and skips favorites.",
 		"The game takes the fish in your hand first, then your cheapest ones, favorites last. Put shiny ones away before you talk.",
 		string.format("Keep shiny fish. Santa asks for 10 different shiny ones in step %d.", stepNumber("Fischmas26_09_Spirit5")),
 		string.format("Santa also takes 15 cookies, a Big Peppermint Mocha and 3 presents in step %d, then 3 Ginger Snappers and 3 Cinnamon Cod in step %d.", stepNumber("Fischmas26_06_Spirit2"), stepNumber("Fischmas26_12_Gingerbread")),
@@ -8400,7 +8387,7 @@ do
 	spot.shown = function() return sellButton ~= nil and worthGui.Enabled and sellButton.Visible end
 end
 local screen = settings:Section("Screen")
-A.controls.sellButton = screen:Toggle({ name = "Sell all button", desc = "Sells everything but favourites at the nearest merchant", value = cfg.sellButton, callback = bind("sellButton", showWorth) })
+A.controls.sellButton = screen:Toggle({ name = "Sell all button", desc = "Follows your Auto-sell Preferences, favourites stay", value = cfg.sellButton, callback = bind("sellButton", showWorth) })
 A.controls.worth = screen:Toggle({ name = "Inventory worth", desc = "Shows what your fish sell for, beside your money", value = cfg.worth, callback = bind("worth", showWorth) })
 A.controls.mintWorth = screen:Toggle({ name = "Peppermint worth", desc = "Shows about how many Peppermints your event fish are worth", value = cfg.mintWorth, callback = bind("mintWorth", showWorth) })
 A.controls.hookName = screen:Toggle({ name = "Fish on the line", desc = "Names the fish above the bar while you reel it in", value = cfg.hookName, callback = bind("hookName", function() A.drawHook() end) })
