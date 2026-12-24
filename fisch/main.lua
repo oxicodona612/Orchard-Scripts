@@ -23,6 +23,7 @@
   Area : harpoons the missing bestiary fish that swim near you, and uses the rod for the rest.
          A click on a missing fish shows where it bites, with an arrow and a pin on the map.
   Worth: adds up the game's own sell price for every fish you carry, and shows it beside your money.
+  Line : the game tells your client which fish is on the line when the reel starts. The label above the bar shows it.
   Sell : teleports to the nearest merchant, picks the "sell my inventory" line of the talk menu, then teleports back.
          It turns on every option in the game's Auto-sell Preferences first. Favourites are never sold.
   Swim : raises the game's own water speed attribute, so the boost ends when you leave the water.
@@ -78,6 +79,7 @@ local cfg = {
 	worth = true,    -- inventory worth beside your money
 	mintWorth = true, -- what your event fish are worth in Peppermints
 	sellButton = true, -- Sell all button beside the inventory worth
+	hookName = true, -- names the fish on your line above the reel bar
 	swim = true,     -- fast swim
 	swimSpeed = 3,   -- times the normal swim speed
 	glide = true,    -- fast glide
@@ -4392,6 +4394,83 @@ local function showWorth()
 	worthGui.Enabled = hud.Enabled and zone.Visible and coins.Visible
 end
 
+---------------------------------------------------------------- fish on the line
+
+-- Shows the fish above the reel bar while you reel, and for a second after.
+do
+	local gui, box, shown, left
+	local Mutations = require(RS.shared.modules.fishing.mutations).Mutations
+	local function line(size, y, face)
+		local t = Instance.new("TextLabel")
+		t.BackgroundTransparency, t.AnchorPoint = 1, Vector2.new(0.5, 1)
+		t.Size, t.Position = UDim2.fromOffset(700, size + 6), UDim2.fromOffset(0, y)
+		t.FontFace, t.TextSize, t.TextColor3 = face, size, Color3.new(1, 1, 1)
+		local edge = Instance.new("UIStroke")
+		edge.Thickness, edge.Transparency = 2, 0.25
+		edge.Parent = t
+		return t
+	end
+	function A.hideHook()
+		if gui then gui:Destroy() end
+		gui, shown, left = nil, nil, nil
+	end
+	-- Name and rarity color on top, then rarity, mutation, weight and price.
+	function A.hookText(f)
+		local lib = FishLib[f.Name] or {}
+		local m = f.Mutation and Mutations[f.Mutation]
+		local parts = { lib.Rarity }
+		if f.Mutation then table.insert(parts, m and m.Display or f.Mutation) end
+		if tonumber(f.Weight) then table.insert(parts, (string.format("%.1f", f.Weight):gsub("%.0$", "")) .. " kg") end
+		local ok, price = pcall(Fishing.SellFish, Fishing, player, { name = f.Name, sub = { Weight = f.Weight, Mutation = f.Mutation, Shiny = f.Shiny, Sparkling = f.Sparkling } }, true)
+		if ok and tonumber(price) and price > 0 then table.insert(parts, commas(math.ceil(price)) .. " C$") end
+		return (f.Shiny and "Shiny " or "") .. (f.Sparkling and "Sparkling " or "") .. f.Name, table.concat(parts, ", "), Rarities[lib.Rarity]
+	end
+	function A.drawHook()
+		local r = cfg.hookName and A.reel
+		if not r or not r.fish then
+			if not shown then return end
+			left = left or os.clock()
+			if not cfg.hookName or os.clock() - left > 1 then A.hideHook() end
+			return
+		end
+		if shown ~= r then
+			A.hideHook()
+			local face = Font.fromEnum(Enum.Font.GothamBold)
+			gui = Instance.new("ScreenGui")
+			gui.Name, gui.IgnoreGuiInset, gui.ResetOnSpawn, gui.DisplayOrder = "FischHook", true, false, 50
+			box = Instance.new("Frame")
+			box.Name, box.BackgroundTransparency, box.Size = "Box", 1, UDim2.fromOffset(0, 0)
+			box.Parent = gui
+			local name, info = line(28, -24, face), line(17, 0, Font.fromEnum(Enum.Font.GothamMedium))
+			name.Name, info.Name = "Fish", "Info"
+			local top, under, rarity = A.hookText(r.fish)
+			name.Text, info.Text = top, under
+			if rarity then
+				name.TextColor3 = rarity.ColorLight or rarity.Color
+				if rarity.ColorGradient then
+					local fade = Instance.new("UIGradient")
+					fade.Color = rarity.ColorGradient
+					fade.Parent = name
+				end
+			end
+			name.Parent, info.Parent = box, box
+			gui.Parent = gethui()
+			shown, left = r, nil
+		end
+		-- Sits above the bar and the game's own hint.
+		local bar = r.reel_bar
+		if bar and bar.Parent and bar.AbsoluteSize.X > 0 then
+			local at = bar.AbsolutePosition - gui.AbsolutePosition
+			box.Position = UDim2.fromOffset(math.round(at.X + bar.AbsoluteSize.X / 2), math.round(math.max(90, at.Y - bar.AbsoluteSize.X * 0.185)))
+		end
+	end
+	table.insert(conns, RunService.Heartbeat:Connect(function()
+		if not shown and not A.reel then return end
+		wake()
+		A.drawHook()
+	end))
+end
+
 ---------------------------------------------------------------- menu
 
 local ui = UI.new({ title = "Fisch Auto", key = cfg.key, size = cfg.size })
@@ -7311,6 +7390,7 @@ local screen = settings:Section("Screen")
 A.controls.sellButton = screen:Toggle({ name = "Sell all button", desc = "Sells everything but favourites at the nearest merchant", value = cfg.sellButton, callback = bind("sellButton", showWorth) })
 A.controls.worth = screen:Toggle({ name = "Inventory worth", desc = "Shows what your fish sell for, beside your money", value = cfg.worth, callback = bind("worth", showWorth) })
 A.controls.mintWorth = screen:Toggle({ name = "Peppermint worth", desc = "Shows about how many Peppermints your event fish are worth", value = cfg.mintWorth, callback = bind("mintWorth", showWorth) })
+A.controls.hookName = screen:Toggle({ name = "Fish on the line", desc = "Names the fish above the bar while you reel it in", value = cfg.hookName, callback = bind("hookName", function() A.drawHook() end) })
 local script_ = settings:Section("Script")
 A.controls.log = script_:Toggle({ name = "Console log", desc = "Prints shake and reel results in Graft", value = cfg.log, callback = bind("log") })
 A.controls.unload = script_:Button({ name = "Unload", desc = "Stops everything and removes the menu", text = "Unload", callback = function() A.unload() end })
@@ -7399,6 +7479,7 @@ function A.unload()
 	if A.stopQuests then A.stopQuests() end
 	hideZones()
 	hideWorth()
+	A.hideHook()
 	pcall(endSwim)
 	A.thaw(false)
 	for _, t in tops do
