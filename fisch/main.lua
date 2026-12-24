@@ -61,6 +61,7 @@ local cfg = {
 	reel = true,
 	pull = true,     -- harpoon minigame
 	pullRate = 5,    -- harpoon clicks per second
+	bossMoves = true, -- leave attacks, take prizes and drop the Black Fairy's sword while reeling
 	natural = true,  -- vary casts, catches and timing like a person
 	perfectCatch = 70, -- percent of catches that stay perfect while natural is on
 	perfectCast = 40,  -- percent of casts that hit the perfect window while natural is on
@@ -1492,7 +1493,7 @@ for _, a in { 1, 2, 3, 5, 7, 10, 14, 19, 26 } do
 	end
 end
 
-local function rollout(r, rod, path, first, s1, s2, limit)
+local function rollout(r, rod, path, first, s1, s2, limit, hits, free, flee)
 	local half = r.barSize / 2
 	local lo, hi = r.minBarPosition + half, r.maxBarPosition - half
 	local pos, vel, acc = r.barPosition, rod.CurrentVelocity, rod.CurrentAcceleration
@@ -1518,9 +1519,23 @@ local function rollout(r, rod, path, first, s1, s2, limit)
 			if vel > 0 then vel = -vel * bounce end
 		end
 		local err = math.abs(path[i] - pos)
-		cost = cost + err * err * 0.5
-		local out = err - half * 0.85
-		if out > 0 then cost = cost + (1 + out * 6) * (1.4 - i / STEPS) end
+		if flee then
+			if err < half + 0.03 then cost = cost + 1.2 end
+		elseif free then
+			cost = cost + err * err * 0.1
+		else
+			cost = cost + err * err * 0.5
+			local out = err - half * 0.85
+			if out > 0 then cost = cost + (1 + out * 6) * (1.4 - i / STEPS) end
+		end
+		local here = hits and hits[i]
+		if here then
+			for _, h in here do
+				local inside
+				if h[3] then inside = pos >= h[1] and pos < h[2] else inside = pos + half > h[1] and pos - half < h[2] end
+				if inside ~= h[4] then cost = cost + h[5] end
+			end
+		end
 		if cost >= limit then return cost end
 	end
 	return cost
@@ -1576,14 +1591,381 @@ local function fishPath(r)
 	return path
 end
 
-local function steer(r)
+-- Boss attacks and falling prizes. Each one lands at a known place on the bar after a known time.
+-- The game draws every place from its own seeded dice, so a copy of the dice tells the place at the warning.
+-- An area is a range on the bar with a time window, in the reel's own clock, which runs faster with the reel speed.
+-- cost is in progress points. center areas look at the middle of your bar, the others at its edges.
+A.areas = {}
+do
+	local W = A.areas
+	W.CENTER = table.create(STEPS, 0.5)
+
+	function W.add(rec, name, lo, hi, after, waits, cost, more)
+		local z = more or {}
+		z.name, z.lo, z.hi, z.cost = name, lo, hi, cost
+		z.from = rec.now + (z.starts or after) - 0.03
+		-- Each wait in the game's code ends on a frame, so a chain of them lands a few frames late.
+		z.to = rec.now + after + 0.04 + waits * rec.dt
+		table.insert(rec.zones, z)
+		return z
+	end
+	local add = W.add
+
+	function W.inside(z, pos, half)
+		if z.center then return pos >= z.lo and pos < z.hi end
+		return pos + half > z.lo and pos - half < z.hi
+	end
+
+	-- What each step of the next stretch holds, or nil when nothing is coming.
+	function W.ahead(r, rec)
+		local zones, now = rec.zones, rec.now
+		for i = #zones, 1, -1 do
+			local z = zones[i]
+			if now >= z.from and now <= z.to and W.inside(z, r.barPosition, r.barSize / 2) then z.touched = true end
+			if now > z.to then
+				table.remove(zones, i)
+				if not z.rate then
+					local k = z.good and (z.touched and "caught" or "missed") or (z.touched and "hit" or "dodged")
+					rec[k] = (rec[k] or 0) + 1
+				end
+			end
+		end
+		if #zones == 0 then return end
+		-- A second off the fish costs the planner about 36, and costs you this many points of progress.
+		local swing = 12 * math.max(r.progressefficiency, 0) * math.max(r.trueprogressefficiency, 0.01) + 12 * r.progressLossMultiplier
+		local worth = 1.5 * 36 / math.max(swing, 1) * math.clamp(r.trueprogressefficiency, 0.3, 3)
+		local hits, any = {}, false
+		for _, z in zones do
+			local each = z.rate and z.rate * worth * STEP or z.cost * worth / math.clamp((z.to - z.from) / STEP, 1, 4)
+			-- A little room to spare on both sides.
+			local pad = z.center and 0 or z.good and -0.012 or 0.012
+			for i = math.max(1, math.ceil((z.from - now) / STEP)), math.min(STEPS, math.ceil((z.to - now) / STEP)) do
+				hits[i] = hits[i] or {}
+				table.insert(hits[i], { z.lo - pad, z.hi + pad, z.center, z.good or false, each })
+				any = true
+			end
+		end
+		return any and hits or nil
+	end
+
+	-- Runs before() with the attack's own arguments each time the boss starts it.
+	local function on(p, name, before)
+		p[name] = nil
+		local real = p[name]
+		if not real then return end
+		p[name] = function(self, ...)
+			if A.alive then
+				local ok, e = pcall(before, ...)
+				if not ok then log("boss area " .. name .. ": " .. tostring(e)) end
+			end
+			return real(self, ...)
+		end
+	end
+
+	local BOSS = {}
+	W.bosses = BOSS
+
+	-- Wyvern, Hollyfrost Serpent, Ancient Hammerhead. The place is on the warning it draws.
+	function BOSS.WyvernBehavior(p, r, rec)
+		local c = p.config
+		p.Attack = nil
+		local real = p.Attack
+		p.Attack = function(self)
+			if not A.alive then return real(self) end
+			local seen = {}
+			for _, w in self.container:GetChildren() do seen[w] = true end
+			task.spawn(real, self)
+			for _, w in self.container:GetChildren() do
+				if not seen[w] then
+					local x, half = w.Position.X.Scale, c.AttackWidth * 0.325
+					add(rec, "strike", x - half, x + half, c.WarningTime + 0.3, 5, r.progress * c.ProgressReduce + 8 + 12 * (1 - c.ControlReduce) + 4 * (c.ImpulseStrength or 0))
+				end
+			end
+		end
+	end
+
+	-- The serpent's presents are good areas.
+	function BOSS.HollyfrostSerpentBehavior(p, _, rec)
+		local c = p.config
+		on(p, "StartGiftDrop", function()
+			local rng = p.giftRandom:Clone()
+			for i = 1, rng:NextInteger(c.GiftCountMin, c.GiftCountMax) do
+				local roll, sum, gift = rng:NextNumber(0, 100), 0, nil
+				for _, g in c.PossibleGifts do
+					if sum < roll and roll <= sum + g.SpawnChance then gift = g end
+					sum += g.SpawnChance
+				end
+				local x = rng:NextNumber(0.1, 0.9)
+				if gift then add(rec, "gift", x - 0.05, x + 0.05, 0.5 + (i - 1) * 0.1 + c.GiftDropTime, i + 1, gift.Progress, { good = true }) end
+			end
+		end)
+	end
+
+	function BOSS.PermafrostHydraBehavior(p, r, rec)
+		local c = p.config
+		on(p, "AttackMid", function()
+			if p.cdMid > 0 then return end
+			local half = c.Mid_AttackSize / 2
+			local x = (p.breathActive or p.roarActive) and p.randomMid:Clone():NextNumber(half, 1 - half) or math.clamp(r.barPosition, half, 1 - half)
+			add(rec, "bite", x - half, x + half, 0.73, 1, c.Mid_ProgressLoss + 15)
+		end)
+	end
+
+	function BOSS.KrampusNaughtyMeter(p, r, rec)
+		local half = p.config.AttackWidth / 2
+		on(p, "TriggerAttack", function()
+			local x = math.clamp(r.fishPosition, half, 1 - half)
+			add(rec, "chains", x - half, x + half, p.config.WarnTime, 1, 35)
+		end)
+	end
+
+	function BOSS.GreatTurkeyBehavior(p, r, rec)
+		local c = p.config
+		on(p, "Peck", function(_, warn)
+			local x = math.clamp(r.barPosition + p.random:Clone():NextNumber(-0.4, 0.4) * math.max(r.barSize, 0.04), 0.06, 0.94)
+			add(rec, "peck", x, x, math.max(warn, 0.4) + 0.2, 3, c.ProgressLoss + c.DodgeProgress + 4)
+		end)
+	end
+
+	function BOSS.NorthstarShiningStars(p, _, rec)
+		local c = p.config
+		if not c.IsEvil then return end
+		on(p, "CreateStar", function(_, x, _, gold)
+			local v = gold and c.GoldProgressPerStar or c.ProgressPerStar or 0
+			add(rec, "star", x - c.StarSize / 2, x + c.StarSize / 2, c.FallTime, 1, math.abs(v), { good = v > 0 })
+		end)
+	end
+
+	-- The dark slashes hit one half. The fish sits still on your bar meanwhile, so only the slashes count.
+	function BOSS.SkolopendraBehavior(p, _, rec)
+		on(p, "RunSlash", function()
+			local right = p.random:Clone():NextInteger(0, 1) == 1
+			local speed = player:GetAttribute("MinigameSpeedMulti") or 1
+			add(rec, "slash", right and 0.6 or -9, right and 9 or 0.4, p.config.SlashWarnTime * speed, 2, 25)
+		end)
+		return function() rec.free = p.darknessFullyActive end
+	end
+
+	-- Whirlpools shrink the bar and fill the danger meter, and a full meter loses the fish.
+	-- Progress fills the meter too. Losing a little progress empties it 8 times as fast, so the bar steps off for a moment.
+	function BOSS.VeiledCharybdisBehavior(p, r, rec)
+		local half = p.config.WhirlpoolSize / 2
+		return function()
+			for i = #rec.zones, 1, -1 do
+				if rec.zones[i].name == "whirlpool" then table.remove(rec.zones, i) end
+			end
+			for _, w in p.whirpools or {} do
+				add(rec, "whirlpool", w.position - half, w.position + half, w.lifetime, 0, 0, { rate = 12, starts = 0 })
+			end
+			local danger = p.veiledActive and p.currentDanger or 0
+			if danger >= 78 and r.progress > 30 then
+				rec.flee = true
+			elseif danger <= 30 or r.progress < 18 then
+				rec.flee = false
+			end
+		end
+	end
+
+	-- Fireballs you catch speed up the reel and fill the overload meter. A full meter loses the fish, a missed ball cools it.
+	function BOSS.FlameslasherBehavior(p, r, rec)
+		local c, half = p.config, p.config.FireballSize / 2
+		local slashes, balls = false, {}
+		r.OnSlash:Connect(function() slashes = true end)
+		on(p, "SpawnFireball", function()
+			table.insert(balls, add(rec, "fireball", r.fishPosition - half, r.fishPosition + half, c.FireballFallTime, 1, 8))
+		end)
+		return function()
+			local load, limit = p.currentOverload, slashes and 40 or 62
+			while balls[1] and balls[1].to < rec.now do table.remove(balls, 1) end
+			for _, z in balls do
+				z.good = load + c.FireballHitOverload <= limit
+				z.cost = z.good and 8 or load + c.FireballHitOverload > 85 and 80 or 12
+				load = math.max(load + (z.good and c.FireballHitOverload or c.FireballMissOverload), 0)
+			end
+		end
+	end
+
+	-- Abaia bites a bar that stays in one place.
+	function BOSS.AbaiaBehavior(p, _, rec)
+		local c, last = p.config, nil
+		return function()
+			if last then
+				local at = table.find(rec.zones, last)
+				if at then table.remove(rec.zones, at) end
+				last = nil
+			end
+			if p.campAnchor and p.campTimer > c.BiteCampTime - 1.2 then
+				last = add(rec, "camp", p.campAnchor - c.BiteCampRange, p.campAnchor + c.BiteCampRange, c.BiteCampTime - p.campTimer, 0, 10, { center = true, rate = 60 })
+			end
+		end
+	end
+
+	-- The five god fights share their shape. In the real ones there is no fish to hold, only attacks to survive.
+	local function god(p, _, rec)
+		if p.config.IsGodFight then
+			rec.free, rec.speed = true, 1 -- the fight lasts a fixed time, so a faster reel only brings more attacks
+			A.setSpeed(1)
+		end
+	end
+	local function live(p, r) return r.active and p.fightActive end
+	-- Spears and tridents fall past the bar, and hit while they cross it.
+	local function falling(p, r, rec, name, x, warn, fall, damage)
+		if not live(p, r) then return end
+		local y = r.reel_bar.Position.Y.Scale
+		fall *= p:GetPhaseSpeedMult()
+		local first = warn + fall * math.sqrt(math.clamp((y - 0.038) / (y + 0.45), 0, 1))
+		add(rec, name, x - 0.02, x + 0.02, warn + fall * math.sqrt(math.clamp((y + 0.17) / (y + 0.45), 0, 1)), 2, damage + 3, { starts = first })
+	end
+	local function aimed(p, r, lo, hi)
+		local rng = p.random:Clone()
+		if rng:NextNumber(0, 1) < 0.5 then return math.clamp(r.barPosition + rng:NextNumber(-0.15, 0.15), lo, hi) end
+		return rng:NextNumber(lo, hi)
+	end
+
+	function BOSS.BellonaGodFight(p, r, rec)
+		local c = p.config
+		god(p, r, rec)
+		on(p, "SpawnSpear", function(x) falling(p, r, rec, "spear", x, c.SpearWarningTime or 0.6, c.SpearFallTime or 1.2, c.SpearDamage) end)
+		on(p, "SpawnArrow", function(left, x)
+			if not live(p, r) then return end
+			local flight, zero = (c.ArrowArcTime or 0.8) * p:GetPhaseSpeedMult(), p:BarToScreenX(0)
+			local from = ((left and -0.05 or 1.05) - zero) / math.max(p:BarToScreenX(1) - zero, 0.01)
+			local tail = x + (from - x) * 0.056
+			add(rec, "arrow", math.min(x, tail) - 0.015, math.max(x, tail) + 0.015, flight, 1, c.ArrowDamage + 1, { starts = flight * 0.94 })
+		end)
+		on(p, "SpawnSword", function(x)
+			if not live(p, r) then return end
+			local half = (c.SwordWidth or 0.3) / 2
+			add(rec, "sword", x - half, x + half, (c.SwordWindupTime or 1) * p:GetPhaseSpeedMult() + (c.SwordSlashTime or 0.15), 2, c.SwordDamage + 3)
+		end)
+	end
+
+	function BOSS.HadesGodFight(p, r, rec)
+		local c = p.config
+		god(p, r, rec)
+		on(p, "SpawnBeam", function(x) add(rec, "beam", x - c.BeamWidth / 2, x + c.BeamWidth / 2, c.BeamWarnTime, 4, c.BeamDamage + 3) end)
+	end
+
+	function BOSS.PoseidonGodFight(p, r, rec)
+		local c = p.config
+		god(p, r, rec)
+		on(p, "SpawnTrident", function(x) falling(p, r, rec, "trident", x, c.TridentWarningTime or 0.6, c.TridentFallTime or 1.2, c.TridentDamage) end)
+		local function wave(lo, hi, cost)
+			local after = (c.WaveWarningTime or 1.2) * p:GetPhaseSpeedMult() + 0.25
+			local stays = 1.5 * (player:GetAttribute("MinigameSpeedMulti") or 1)
+			add(rec, "wave", lo, hi, after, 2, cost, { center = true })
+			add(rec, "wave", lo, hi, after + stays, 2, 0, { center = true, rate = 10, starts = after })
+		end
+		on(p, "SpawnWave", function(left)
+			if live(p, r) then wave(left and -9 or 0.48, left and 0.52 or 9, c.WaveDamage + 10) end
+		end)
+		on(p, "SpawnDoubleWave", function()
+			if not live(p, r) then return end
+			wave(-9, 0.42, (c.WaveDamage or 20) * 1.5 + 10)
+			wave(0.58, 9, (c.WaveDamage or 20) * 1.5 + 10)
+		end)
+		on(p, "SpawnWhirlpool", function(x)
+			if not live(p, r) then return end
+			local rng = p.random:Clone()
+			rng:NextNumber() rng:NextNumber() rng:NextNumber() rng:NextNumber() rng:NextNumber()
+			local moves = rng:NextNumber(0, 1) < 0.3
+			rng:NextNumber()
+			if moves then
+				local far = rng:NextNumber(0.1, 0.25)
+				x = math.clamp(x + (rng:NextNumber(0, 1) > 0.5 and far or -far), 0.08, 0.92)
+			end
+			local half = (c.WhirlpoolSize or 0.1) / 2
+			add(rec, "whirl", x - half, x + half, (c.WhirlpoolSpiralTime or 2) * p:GetPhaseSpeedMult(), 1, (c.WhirlpoolDamage or 20) + 3)
+		end)
+	end
+
+	function BOSS.ZeusGodFight(p, r, rec)
+		local c = p.config
+		god(p, r, rec)
+		on(p, "SpawnSmite", function(x)
+			if not live(p, r) then return end
+			local half = (c.SmiteWidth or 0.35) / 2
+			add(rec, "smite", x - half, x + half, (c.SmiteWindupTime or 1.2) * p:GetPhaseSpeedMult(), 1, c.SmiteDamage + 3)
+		end)
+		on(p, "OrbAttack", function(orb)
+			if orb.attacking then return end
+			local x = aimed(p, r, 0.1, 0.9)
+			add(rec, "orb", x - 0.025, x + 0.025, (c.OrbWarningTime or 0.5) + (c.OrbDashTime or 0.15), 3, c.OrbDamage + 3)
+		end)
+	end
+
+	function BOSS.ApolloGodFight(p, r, rec)
+		local c = p.config
+		god(p, r, rec)
+		on(p, "SpawnSunRay", function(x) add(rec, "ray", x - c.RayWidth / 2, x + c.RayWidth / 2, c.RayFocusTime, 1, c.RayDamage + 3) end)
+		on(p, "SpawnHarpString", function(x) add(rec, "string", x - c.StringWidth, x + c.StringWidth, c.StringWarnTime, 1, c.StringDamage + 3) end)
+	end
+
+	-- The Black Fairy's knife sweeps over four holes. The middle one drops the sword, the others give a little progress.
+	local HOLES = { 0.248, 0.368, 0.5, 0.63 }
+	local OTHERS = { 1, 2, 4 }
+	function BOSS.BlackFairyJudgmentClient(p, r, rec)
+		local c, aim, way = p.config, nil, nil
+		return function()
+			if not p.checking or p.pressed then aim = nil return end
+			local check = r.reel_bar:FindFirstChild("skillcheck")
+			local x = check and check.Indicator.Position.X.Scale
+			if not x then return end
+			if not aim then
+				way = x < 0.5 and 1 or -1
+				aim = cfg.natural and not chance(cfg.perfectCatch) and OTHERS[dice:NextInteger(1, 3)] or 3
+			end
+			-- A slow frame skips a hole. The next one still counts.
+			while HOLES[aim] and (x - HOLES[aim]) * way > (aim == 3 and c.PerfectWindow or c.HoleWindow) do aim += way end
+			if not HOLES[aim] then return end
+			if math.abs(x - HOLES[aim]) <= (aim == 3 and c.PerfectWindow or c.HoleWindow) * 0.95 then
+				p.pressed = true
+				local k = aim == 3 and "swords" or "holes"
+				rec[k] = (rec[k] or 0) + 1
+			end
+		end
+	end
+
+	function W.attach(r, rec)
+		local ticks, mine = {}, {}
+		for _, p in r.ActivePassives do
+			local name = p.env and p.env.PassiveName
+			local start = BOSS[name]
+			if start and p.config then
+				local ok, tick_ = pcall(start, p, r, rec)
+				if not ok then
+					log("boss " .. name .. ": " .. tostring(tick_))
+				else
+					if tick_ then table.insert(ticks, tick_) end
+					table.insert(mine, p)
+					if name ~= "BlackFairyJudgmentClient" then rec.boss, rec.slipAt = name, nil end
+				end
+			end
+		end
+		rec.ticks = ticks
+		-- Rod effects live on after the reel, so the game gets its own functions back.
+		r.Destroying:Connect(function()
+			for _, p in mine do
+				for k, v in next, p do
+					local meta = getmetatable(p)
+					if type(v) == "function" and meta and type(meta.__index) == "table" and meta.__index[k] then p[k] = nil end
+				end
+			end
+		end)
+	end
+end
+
+local function steer(r, rec)
 	local rod = r.core.rod
 	if not r.active or rod.Disabled or rod.Paused or r.barSize >= r.maxBarPosition - r.minBarPosition then return end
-	local path = fishPath(r)
+	local dodge = cfg.bossMoves
+	local free, flee = dodge and rec.free, dodge and rec.flee
+	local hits = dodge and A.areas.ahead(r, rec) or nil
+	local path = free and A.areas.CENTER or fishPath(r)
 	local bestDir, best = rod.CurrentInputDirection, math.huge
 	for _, first in { bestDir, -bestDir } do
 		for _, plan in PLANS do
-			local c = rollout(r, rod, path, first, plan[1], plan[2], best)
+			local c = rollout(r, rod, path, first, plan[1], plan[2], best, hits, free, flee)
 			if c < best then best, bestDir = c, first end
 		end
 	end
@@ -1630,23 +2012,37 @@ local function setSpeed(mult)
 	end
 end
 
+A.setSpeed = setSpeed
+
 table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	if not A.alive then return end
-	local rec = { fish = r.fish and r.fish.Name, speed = cfg.speed, frames = 0, on = 0, mock = r.mock ~= nil }
+	local rec = { fish = r.fish and r.fish.Name, speed = cfg.speed, frames = 0, on = 0, mock = r.mock ~= nil, now = 0, dt = 0.05, zones = {}, ticks = {} }
 	if cfg.natural then
 		rec.speed = math.max(1, cfg.speed * dice:NextNumber(0.85, 1))
 		if not chance(cfg.perfectCatch) then rec.slipAt = dice:NextNumber(45, 80) end
 	end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
-	r.OnRenderStep:Connect(function()
+	r.OnLoad:Connect(function() A.areas.attach(r, rec) end)
+	r.OnRenderStep:Connect(function(dt)
+		rec.now += dt
+		rec.dt += (math.min(dt, 0.3) - rec.dt) * 0.1
 		if not A.alive or not r.active then return end
 		rec.began = rec.began or os.clock()
 		rec.frames = rec.frames + 1
 		if r.onbar then rec.on = rec.on + 1 end
 		if cfg.reel or A.hunting then
 			local t = os.clock()
-			if not slip(r, rec) then steer(r) end
+			if cfg.bossMoves then
+				for _, f in rec.ticks do
+					local ok, e = pcall(f)
+					if not ok and not rec.tickError then
+						rec.tickError = true
+						log("boss step: " .. tostring(e))
+					end
+				end
+			end
+			if not slip(r, rec) then steer(r, rec) end
 			rec.cpu = (rec.cpu or 0) + os.clock() - t
 		end
 	end)
@@ -1668,6 +2064,10 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		end
 		log(string.format("reel %s: %s, perfect=%s, %.2fs, on fish %.1f%%, speed x%.2f",
 			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed))
+		if rec.boss or rec.swords or rec.holes then
+			log(string.format("  %s: dodged %d, hit %d, caught %d, missed %d, swords %d, holes %d", rec.boss or "rod",
+				rec.dodged or 0, rec.hit or 0, rec.caught or 0, rec.missed or 0, rec.swords or 0, rec.holes or 0))
+		end
 	end)
 end))
 
@@ -2490,20 +2890,22 @@ local Inventory = Data.InventoryReplicator
 -- sellable = true counts only what a merchant takes: no favourites, and only the rarities you turned on in the
 -- game's own Auto-sell Preferences. Crates have their own switch there.
 local function inventoryWorth(sellable)
-	local total, count = 0, 0
-	local prefs = sellable and Data.PlayerDataReplicator:TryIndex({ "Settings", "autosell" }) or {}
+	local total, count, kept = 0, 0, 0 -- kept is the part your favorites and preferences hold back
+	local prefs = Data.PlayerDataReplicator:TryIndex({ "Settings", "autosell" }) or {}
 	for _, item in Inventory:TryIndex({ "Inventory" }) or {} do
 		local fish = FishLib[item.name]
-		if item.sub and fish and not (sellable and (item.sub.Favourited or prefs[fish.IsCrate and "Crates" or fish.Rarity] ~= true)) then
+		local keep = item.sub and fish and (item.sub.Favourited or prefs[fish.IsCrate and "Crates" or fish.Rarity] ~= true)
+		if item.sub and fish and not (sellable and keep) then
 			local ok, price = pcall(Fishing.SellFish, Fishing, player, item, true)
 			if ok and price then
 				local n = item.sub.Stack or 1
 				total += math.ceil(price) * n
 				count += n
+				if keep then kept += math.ceil(price) * n end
 			end
 		end
 	end
-	return total, count
+	return total, count, kept
 end
 A.inventoryWorth = inventoryWorth
 
@@ -4469,7 +4871,10 @@ local function showWorth()
 	end
 	if os.clock() >= nextWorth then
 		nextWorth = os.clock() + 0.5
-		worthLabel.Text = "Inventory " .. commas((inventoryWorth())) .. " C$"
+		local all, _, kept = inventoryWorth()
+		local function short(n) return n >= 1e6 and string.format("%.2fM", n / 1e6) or commas(n) end
+		-- First what sells, without favorites and the rarities you turned off, then everything.
+		worthLabel.Text = kept > 0 and "Inventory " .. short(all - kept) .. " C$ of " .. short(all) .. " C$" or "Inventory " .. commas(all) .. " C$"
 		A.mints = cfg.mintWorth and A.mintWorth() or 0
 	end
 	local sure = os.clock() < sureUntil
@@ -4586,6 +4991,7 @@ local auto = fishing:Section("Automation")
 A.controls.cast = auto:Toggle({ name = "Auto cast", desc = "Recasts while you hold a rod and stand still", value = cfg.cast, callback = bind("cast") })
 A.controls.shake = auto:Toggle({ name = "Auto shake", desc = "Clicks the shake popups after a cast", value = cfg.shake, callback = bind("shake") })
 A.controls.reel = auto:Toggle({ name = "Auto reel", desc = "Holds the bar on the fish", value = cfg.reel, callback = bind("reel") })
+A.controls.bossMoves = auto:Toggle({ name = "Boss and rod moves", desc = "Auto reel leaves attacks, catches prizes and times the Black Fairy", value = cfg.bossMoves, callback = bind("bossMoves") })
 A.controls.pull = auto:Toggle({ name = "Auto pull", desc = "Clicks the buttons after you harpoon a fish", value = cfg.pull, callback = bind("pull") })
 
 -- Roblox calls you idle after 2 minutes without input and kicks you at 20. Fisch tags you [AFK] when the window loses focus.
