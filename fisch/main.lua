@@ -158,6 +158,7 @@ local UI = (function()
      callback(region) runs on a normal click, spot(region, x, z) on a click while zoomed.
      Mark(x, z) pins one spot, Mark() removes it.
      draw(view, put, current) fills the zoomed image, view = { region, x, z, span, w, h }.
+  ui:AddSearch() puts a search box in the header, call it after the last tab.
   Every control returns an object with :Set(value). List has :Push(left, right).
   Map has :You(x, z), :Dock(x, z), :Note(text), :Zoom(region) and .hover, the region under the mouse.
 ]]
@@ -243,7 +244,7 @@ UI.__index, Tab.__index, Section.__index = UI, Tab, Section
 ---------------------------------------------------------------- window
 
 function UI.new(opt)
-	local self = setmetatable({ conns = {}, tabs = {}, targets = {}, inputLog = {}, open = true, key = opt.key or "Home", busy = false }, UI)
+	local self = setmetatable({ conns = {}, tabs = {}, index = {}, targets = {}, inputLog = {}, open = true, key = opt.key or "Home", busy = false }, UI)
 	self.scale = SIZES[opt.size] or 1
 	self.action = "FischMenu" .. tostring(math.random(1e6, 9e6))
 
@@ -539,6 +540,7 @@ end
 function UI:Select(tab)
 	self.current = tab
 	self.heading.Text = tab.name
+	if self.search and tab ~= self.search.tab then self.search.input:Set("") end
 	for _, t in self.tabs do
 		local on = t == tab
 		t.page.Visible = on
@@ -548,6 +550,94 @@ function UI:Select(tab)
 	end
 end
 
+-- Search box in the header. It covers every tab, section, control, map island and clickable row of the menu.
+-- Call it once, after all tabs exist.
+function UI:AddSearch()
+	local tab = self:Tab("Search")
+	tab.hidden, tab.button.Visible = true, false
+	local S = { tab = tab }
+	local picks = tab:Section("Click one to go to it"):Picks({ max = 24, empty = "Nothing in the menu matches", callback = function(e) task.spawn(self.Goto, self, e) end })
+
+	local function find(query)
+		local words = {}
+		for w in query:lower():gsub("’", "'"):gmatch("%S+") do table.insert(words, w == "tp" and "teleport" or w) end
+		local hits, seen = {}, {}
+		local function check(e, name, desc)
+			local low, sec = name:lower(), e.section:lower()
+			local rest = sec .. " " .. (desc or ""):lower() .. " " .. e.tab.name:lower()
+			if rest:find("go there", 1, true) then rest ..= " teleport" end
+			local score = 0
+			for _, w in words do
+				local at = low:find(w, 1, true)
+				if at then
+					score += at == 1 and 0 or low:sub(at - 1, at - 1):find("%W") and 1 or 2
+				elseif rest:find(w, 1, true) then
+					score += 4
+				else
+					return
+				end
+			end
+			local key = e.tab.name .. "/" .. low
+			if seen[key] then return end
+			seen[key] = true
+			table.insert(hits, { value = e, left = name, right = e.tab.name, color = e.pick and COLOR.land or COLOR.accent, score = score, order = #hits })
+		end
+		for _, t in self.tabs do
+			if not t.hidden then check({ tab = t, section = "" }, t.name) end
+		end
+		for _, e in self.index do
+			if not e.pick then
+				check(e, e.name, e.desc)
+			elseif e.pick.value ~= nil then
+				check(e, e.pick.left.Text, e.pick.right.Text)
+			end
+		end
+		table.sort(hits, function(a, b)
+			if a.score ~= b.score then return a.score < b.score end
+			return a.order < b.order
+		end)
+		return hits
+	end
+	S.find = find
+	local function run(query)
+		if not query:find("%S") then
+			if self.current == tab then self:Select(S.back or self.tabs[1]) end
+			return
+		end
+		if self.current ~= tab then
+			S.back = self.current
+			self:Select(tab)
+		end
+		tab.page.CanvasPosition = Vector2.zero
+		S.hits = find(query)
+		picks:Set(S.hits)
+	end
+	S.input = self:_field(self.panel, { placeholder = "Search", callback = run, enter = function()
+		if self.current == tab and S.hits and S.hits[1] then task.spawn(self.Goto, self, S.hits[1].value) end
+	end }, UDim2.new(1, -194, 0, 10), UDim2.fromOffset(180, 32), "X", 28)
+	self.heading.Size = UDim2.new(1, -218, 0, 26)
+	self.search = S
+end
+
+-- Opens the tab an entry sits in, scrolls to it and lights it up for a moment.
+function UI:Goto(e)
+	self:Select(e.tab)
+	if not e.obj then return end
+	local page = e.tab.page
+	page.CanvasPosition = Vector2.zero
+	for _ = 1, 3 do
+		task.wait(0.03)
+		wake()
+		local gap = e.obj.AbsolutePosition.Y - page.AbsolutePosition.Y - page.AbsoluteSize.Y * 0.3
+		page.CanvasPosition = Vector2.new(0, math.max(page.CanvasPosition.Y + gap, 0))
+	end
+	local glow = make("Frame", { BackgroundColor3 = COLOR.accent, BackgroundTransparency = 0.55, Size = UDim2.fromScale(1, 1), ZIndex = 8, Parent = e.obj }, { corner(6) })
+	tween(glow, 1.6, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad)
+	task.wait(1.7)
+	wake()
+	glow:Destroy()
+end
+
 function Tab:Section(title)
 	self.count += 1
 	local holder = make("Frame", { Name = title, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = self.count, Parent = self.page },
@@ -555,7 +645,8 @@ function Tab:Section(title)
 	local head = text({ Text = title, FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Parent = holder })
 	local card = make("Frame", { Name = "Card", BackgroundColor3 = COLOR.card, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = holder },
 		{ corner(8), make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
-	return setmetatable({ ui = self.ui, card = card, head = head, rows = 0 }, Section)
+	if not self.hidden then table.insert(self.ui.index, { name = title:match("^[^,]+"), desc = title, obj = head, tab = self, section = "" }) end
+	return setmetatable({ ui = self.ui, card = card, head = head, rows = 0, tab = self, title = title }, Section)
 end
 
 ---------------------------------------------------------------- controls
@@ -567,6 +658,7 @@ function Section:_row(opt, height, reserve)
 		make("Frame", { BackgroundColor3 = COLOR.line, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 1), Parent = row })
 	end
 	if opt.name then
+		table.insert(self.ui.index, { name = opt.name, desc = opt.desc, obj = row, tab = self.tab, section = self.title })
 		local top = opt.desc and 10 or math.floor((height - 20) / 2)
 		text({ Text = opt.name, FontFace = FONT.medium, Position = UDim2.fromOffset(14, top), Size = UDim2.new(1, -(reserve + 28), 0, 20), Parent = row })
 		if opt.desc then
@@ -723,26 +815,30 @@ end
 
 -- Text box. callback(text) runs on every change.
 function Section:Input(opt)
-	local row = self:_row({}, 54, 0)
-	local field = make("Frame", { Name = "Field", BackgroundColor3 = COLOR.base, Position = UDim2.fromOffset(12, 9), Size = UDim2.new(1, -24, 0, 36), Parent = row }, { corner(8) })
+	return self.ui:_field(self:_row({}, 54, 0), opt, UDim2.fromOffset(12, 9), UDim2.new(1, -24, 0, 36), "Clear", 64)
+end
+
+function UI:_field(parent, opt, position, size, wipe, side)
+	local field = make("Frame", { Name = "Field", BackgroundColor3 = COLOR.base, Position = position, Size = size, Parent = parent }, { corner(8) })
 	local stroke = make("UIStroke", { Color = COLOR.line, Parent = field })
 	local box = make("TextBox", {
 		Text = opt.value or "", PlaceholderText = opt.placeholder or "", PlaceholderColor3 = COLOR.sub, TextColor3 = COLOR.text, FontFace = FONT.medium, TextSize = 16,
 		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, BackgroundTransparency = 1, ClipsDescendants = true,
-		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -84, 1, 0), Parent = field,
+		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -(side + 16), 1, 0), Parent = field,
 	})
 	local clear = make("TextButton", {
-		Name = "Clear", Text = "Clear", FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 64, 1, 0), Visible = box.Text ~= "", Parent = field,
+		Name = "Clear", Text = wipe, FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, side, 1, 0), Visible = box.Text ~= "", Parent = field,
 	})
 	local obj, quiet = { hit = field, box = box, clear = clear }, nil
-	self.ui:_on(box.Focused, function()
-		self.ui.typing = box
+	self:_on(box.Focused, function()
+		self.typing = box
 		tween(stroke, 0.12, { Color = COLOR.accent })
 	end)
-	self.ui:_on(box.FocusLost, function()
-		if self.ui.typing == box then self.ui.typing = nil end
+	self:_on(box.FocusLost, function(enter)
+		if self.typing == box then self.typing = nil end
 		tween(stroke, 0.12, { Color = COLOR.line })
+		if enter and opt.enter then opt.enter() end
 	end)
 	-- Under Orchard key presses do not always reach a text box as letters. When a key changes nothing,
 	-- the letter goes in from here. The first letter the box adds by itself turns this off.
@@ -756,7 +852,7 @@ function Section:Input(opt)
 			if box:IsFocused() then box.CursorPosition = #box.Text + 1 end
 		end)
 	end
-	self.ui:_on(UIS.InputBegan, function(input)
+	self:_on(UIS.InputBegan, function(input)
 		if native or input.UserInputType ~= Enum.UserInputType.Keyboard or not box:IsFocused() then return end
 		local v = input.KeyCode.Value
 		local char = (v >= 97 and v <= 122 or v >= 48 and v <= 57 or v == 32 or v == 39 or v == 45) and string.char(v) or nil
@@ -765,7 +861,7 @@ function Section:Input(opt)
 			if not native and box:IsFocused() then put(box.Text .. char) end
 		end)
 	end)
-	self.ui:_on(box:GetPropertyChangedSignal("Text"), function()
+	self:_on(box:GetPropertyChangedSignal("Text"), function()
 		if box.Text ~= own and box:IsFocused() then
 			-- Backspace always works by itself, so only added letters count.
 			if #box.Text > #own then native = true end
@@ -775,8 +871,8 @@ function Section:Input(opt)
 		if box.Text ~= quiet then opt.callback(box.Text) end
 		quiet = nil
 	end)
-	self.ui:_target(field, function() if not box:IsFocused() then box:CaptureFocus() end end)
-	self.ui:_target(clear, function() put("") end).shown = function() return clear.Visible end
+	self:_target(field, function() if not box:IsFocused() then box:CaptureFocus() end end)
+	self:_target(clear, function() put("") end).shown = function() return clear.Visible end
 	-- Changes the text without running the callback.
 	function obj:Set(v)
 		if box.Text == v then return end
@@ -814,6 +910,7 @@ function Section:Picks(opt)
 			right = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.fromOffset(150, 36), Parent = row }),
 		}
 		rows[i], obj.rows[i] = r, r
+		if not self.tab.hidden then table.insert(self.ui.index, { pick = r, obj = row, tab = self.tab, section = self.title }) end
 		self.ui:_target(row, function() if r.value then opt.callback(r.value) end end).shown = function() return row.Visible end
 	end
 	function obj:Set(list)
@@ -914,6 +1011,7 @@ function Section:Map(opt)
 		local pin = { region = r, land = land, label = label, hit = hit }
 		pins[i], obj.hits[r.name] = pin, hit
 		self.ui:_target(hit, function() opt.callback(r) end).shown = function() return not obj.view end
+		table.insert(self.ui.index, { name = r.name, desc = "teleport to this island", obj = land, tab = self.tab, section = self.title })
 	end
 
 	-- Zoomed view. The image is drawn at two thirds of its shown size and scaled up.
@@ -3600,6 +3698,11 @@ local CAVES = {
 	{ "Snowburrow", "Snowcap" },
 }
 A.caves = CAVES
+-- Single spots you land beside. The Toxic Grove itself is guarded, this one is on the cave floor right outside its door.
+A.spots = {
+	{ "Toxic Grove entrance", "Wear a Gas Mask", Vector3.new(-2963, -307, -2168) },
+	{ "Reinforced Crab Cages", "Boreal Pines", Vector3.new(21906.7, 135.1, 4159.2) },
+}
 
 -- Places under the map. They load only while you are there, so you hang still in the air until the ground arrives.
 function A.cave(name)
@@ -5039,10 +5142,16 @@ function A.buildMaze()
 end
 A.buildMaze()
 
-A.controls.caves = mapTab:Section("Hidden places, click one to go there"):Picks({ max = #CAVES, empty = "None", callback = function(name) task.spawn(A.cave, name) end })
+A.controls.caves = mapTab:Section("Hidden places, click one to go there"):Picks({ max = #CAVES + #A.spots, empty = "None", callback = function(name)
+	for _, s in A.spots do
+		if s[1] == name then return task.spawn(A.toPoint, s[3], name) end
+	end
+	task.spawn(A.cave, name)
+end })
 do
 	local rows = {}
 	for i, c in CAVES do rows[i] = { value = c[1], left = c[1], right = c[2] } end
+	for _, s in A.spots do table.insert(rows, { value = s[1], left = s[1], right = s[2] }) end
 	A.controls.caves:Set(rows)
 end
 
@@ -8036,5 +8145,6 @@ function A.unload()
 	log("unloaded")
 end
 
+ui:AddSearch()
 ui:Notify(cfg.key:gsub("(%l)(%u)", "%1 %2") .. " opens and closes the menu", 4)
 log("loaded. MinigameSpeedMulti was", tostring(baseSpeed))
