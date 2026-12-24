@@ -6350,7 +6350,12 @@ function A.buildTour()
 			local now = os.clock()
 			if A.pull and A.pull.active then h.seen = now end
 			local n = left(set)
-			T.where = string.format("%s, %d to harpoon", area, n)
+			local idle = now - h.seen
+			if idle > 3 and next(set) then
+				T.where = string.format("Waiting for %s%s, %d s", next(set), n > 1 and " and " .. n - 1 .. " more" or "", math.max(quiet - idle, 0))
+			else
+				T.where = string.format("%s, %d to harpoon", area, n)
+			end
 			left(want)
 			if T.stop or T.hurt or now - h.seen > (n == 0 and 6 or quiet) or now - t0 > 600 then h.stop = h.stop or true end
 		end
@@ -6369,14 +6374,14 @@ function A.buildTour()
 			if T.stop or T.hurt or not A.alive then return end
 			local n, some = left(g.set)
 			if n > 0 then
-				local at, quiet = A.whereTo(some), 60
+				local at, quiet = A.whereTo(some), 20 -- the fish around you change every 10 to 15 seconds
 				if at and not at.here and at.trip and at.trip ~= "search" then
 					T.note = "Going to " .. g.water
 					A.goFish(some)
 					task.wait(1.5)
 					at = A.whereTo(some)
 				end
-				if not (at and at.here) then quiet = i == 1 and 25 or 0 end
+				if not (at and at.here) then quiet = i == 1 and 15 or 0 end
 				local before = T.new()
 				if quiet > 0 and not T.stop and not T.hurt then spearHere(T, area, g.set, quiet) end
 				log("harpoon run,", area, g.water, quiet > 0 and "new here" or "no way there", T.new() - before, "left", (left(g.set)))
@@ -6425,8 +6430,9 @@ function A.buildTour()
 				if best then
 					pick, groups = best.area, best.groups
 					T.stops += 1
-				elseif T.stops > 0 and T.new() > T.had then
-					-- Fish come at random, so it goes around again as long as a round gives something new.
+				elseif T.stops > 0 and (T.new() > T.had or T.dry < 2) then
+					-- Fish come at random, so it goes around until three rounds in a row give nothing new.
+					T.dry = T.new() > T.had and 0 or T.dry + 1
 					T.had, T.stops = T.new(), 0
 					table.clear(T.skip)
 					log("harpoon run, next round, new so far", T.had)
@@ -6508,7 +6514,7 @@ function A.buildTour()
 		end
 		if cfg.cast then A.controls.cast:Set(false) end
 		local before = Bestiary:GetDiscoveryCounts(player, "All")
-		local T = { key = key, spear = spear, title = spear and "Harpoon run" or "Auto complete", stops = 0, had = 0, fails = 0, where = "", skip = {}, slow = {}, hurts = 0, note = "Starting", started = os.clock(), before = before }
+		local T = { key = key, spear = spear, title = spear and "Harpoon run" or "Auto complete", stops = 0, had = 0, dry = 0, fails = 0, where = "", skip = {}, slow = {}, hurts = 0, note = "Starting", started = os.clock(), before = before }
 		function T.new() return (Bestiary:GetDiscoveryCounts(player, "All")) - before end
 		A.tour = T
 		task.spawn(function()
