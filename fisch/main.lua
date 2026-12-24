@@ -4148,6 +4148,7 @@ do
 			block, char, hum = travelBlock()
 		end
 		if not block and (A.travelling or A.selling) then block = "Wait for the trip to end" end
+		if not block and A.tour then block = "Turn off Auto complete all areas first" end
 		local area = not block and forArea and A.areaHere() or nil
 		if not block and forArea and not area then block = "This place has no bestiary" end
 		if block then
@@ -5714,7 +5715,7 @@ function A.buildEase()
 	local Places, RodInfo = require(RSL.locations), require(RSL.rods)
 	local RodEnchants = require(RSL.rods.enchants)
 	local Groups = require(RSL.rarities).OrderedChanceGroups
-	local CAST = 7 -- seconds from one cast to the next
+	local CAST = 6 -- seconds from one cast to the next
 	local QUICK = 20 * 60 -- a fish that takes longer than this is not an easy one
 	local E = { list = {}, fish = {}, ready = false }
 	A.ease = E
@@ -5942,6 +5943,376 @@ function A.buildEase()
 end
 A.buildEase()
 
+-- Goes from area to area and catches every quick fish you miss. Only areas you have been to and that have a teleport.
+function A.buildTour()
+	local Bestiary = require(RS.shared.modules.Bestiary)
+	local Pools = require(RS.shared.modules.library.fish.zones)
+	local FLAT = Vector3.new(1, 0, 1)
+	-- Studs a cast flies when you stand this much above the water. A bobber leaves at 34 studs a second forward and 45 up.
+	local function throw(high) return 2.5 + 34.4 * (45 + math.sqrt(2025 + 392 * math.max(high + 5, 0))) / 196 end
+	A.throw = throw
+
+	local function quietParams()
+		local rp = RaycastParams.new()
+		rp.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active, workspace:FindFirstChild("Pets") }
+		rp.RespectCanCollide = true
+		return rp
+	end
+	local function within(z, p, pad)
+		local l, half = z.CFrame:PointToObjectSpace(p), z.Size / 2
+		return math.abs(l.X) < half.X - pad and math.abs(l.Z) < half.Z - pad and l.Y < half.Y + 12 and l.Y > -half.Y - 6
+	end
+	-- Where a bobber comes down at this point, when that is water.
+	local function surface(z, p, rp)
+		local top = z.Position.Y + z.Size.Y / 2
+		for _, up in { 20, 6 } do
+			local hit = workspace:Raycast(Vector3.new(p.X, top + up, p.Z), Vector3.new(0, -up - z.Size.Y - 4, 0), rp)
+			if hit and (hit.Material == Enum.Material.Water or hit.Instance.Name:lower():find("water") or hit.Instance.Name:lower():find("lava")) and within(z, hit.Position, 0) then return hit.Position end
+		end
+		return nil
+	end
+	local function firm(from, depth, rp)
+		local hit = workspace:Raycast(from, Vector3.new(0, -depth, 0), rp)
+		if not hit or hit.Normal.Y < 0.85 or hit.Material == Enum.Material.Water then return nil end
+		if hit.Instance ~= workspace.Terrain and not hit.Instance.Anchored then return nil end
+		local p = hit.Position + Vector3.new(0, 3.4, 0)
+		if workspace:Raycast(p, Vector3.new(0, 5, 0), rp) then return nil end
+		for _, o in SIDES do
+			local side = workspace:Raycast(p + o, Vector3.new(0, -5.5, 0), rp)
+			if not side or side.Material == Enum.Material.Water then return nil end
+		end
+		if guarded(p) or A.deadly(p) then return nil end
+		return p
+	end
+	-- The bobber flies in a flat arc from about head height.
+	local function open(from, to, rp)
+		local dry = RaycastParams.new()
+		dry.FilterDescendantsInstances = rp.FilterDescendantsInstances
+		dry.RespectCanCollide, dry.IgnoreWater = true, true
+		local a, b = from + Vector3.new(0, 2, 0), to + Vector3.new(0, 1.5, 0)
+		local mid = a:Lerp(b, 0.45) + Vector3.new(0, 6, 0)
+		return not workspace:Spherecast(a, 0.8, mid - a, dry) and not workspace:Spherecast(mid, 0.8, b - mid, dry)
+	end
+
+	-- Places to stand for a water, best first: { spot, look }.
+	local function stands(water)
+		local rp, root = quietParams(), player.Character.PrimaryPart
+		local parts, found, slice = {}, {}, os.clock()
+		for _, z in workspace.zones.fishing:GetChildren() do
+			if z:IsA("BasePart") and z.Name == water then table.insert(parts, z) end
+		end
+		table.sort(parts, function(a, b) return (a.Position - root.Position).Magnitude < (b.Position - root.Position).Magnitude end)
+		for n = 1, math.min(#parts, 6) do
+			local z = parts[n]
+			local half = z.Size / 2
+			-- Big water is searched around you, small water as a whole.
+			local me = z.CFrame:PointToObjectSpace(root.Position)
+			local rx, rz = math.min(half.X, 140), math.min(half.Z, 140)
+			local cx = math.clamp(me.X, -half.X + rx, half.X - rx)
+			local cz = math.clamp(me.Z, -half.Z + rz, half.Z - rz)
+			for i = -3, 3 do
+				for j = -3, 3 do
+					local land = surface(z, z.CFrame * Vector3.new(cx + rx * i / 3.6, 0, cz + rz * j / 3.6), rp)
+					if land then
+						for k = 0, 11 do
+							local a = k * math.pi / 6
+							local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+							local at = land + dir * throw(4)
+							for _, up in { 30, 9 } do
+								local p = firm(Vector3.new(at.X, land.Y + up, at.Z), up + 3, rp)
+								if p then
+									-- Higher ground throws farther, so the landing point is worked out again from there.
+									local hit = p - dir * throw(p.Y - land.Y)
+									hit = surface(z, Vector3.new(hit.X, land.Y, hit.Z), rp)
+									if hit and open(p, hit, rp) then
+										-- The water has to go on around the spot, since no throw is exact.
+										local room = 0
+										for _, d in { -7, -4, 4, 7 } do
+											if within(z, hit + dir * d, 0) then room += 1 end
+											if within(z, hit + dir:Cross(Vector3.yAxis) * d, 0) then room += 1 end
+										end
+										table.insert(found, { spot = p, look = hit, cost = (p.Y - land.Y) * 0.6 - room * 6 + (p - root.Position).Magnitude * 0.03 + n * 2 })
+										break
+									end
+								end
+							end
+						end
+					end
+					if os.clock() - slice > 0.006 then
+						task.wait()
+						slice = os.clock()
+					end
+				end
+			end
+		end
+		table.sort(found, function(a, b) return a.cost < b.cost end)
+		local out = {}
+		for _, f in found do
+			local new = #out < 8
+			for _, o in out do new = new and (o.spot - f.spot).Magnitude > 9 end
+			if new then table.insert(out, f) end
+		end
+		return out, #parts
+	end
+	A.stands = stands
+
+	-- Waits until no line is out. The fish on it is still caught.
+	local function lineIn()
+		A.forceCast = false
+		local t0 = os.clock()
+		while A.alive and os.clock() - t0 < 60 do
+			local tool, state = heldRod()
+			if not A.charging and not A.reel and (not state or state.Value <= READY) then return true end
+			-- A bobber without a bite is pulled back.
+			if state and state.Value == SEARCHING and os.clock() - t0 > 6 and findCast(tool) then
+				click()
+				task.wait(1.5)
+			end
+			task.wait(0.2)
+		end
+		return false
+	end
+
+	local function left(set)
+		local n, some = 0, nil
+		for name in set do
+			if not Bestiary:IsFishDiscovered(player, name) then n, some = n + 1, name else set[name] = nil end
+		end
+		return n, some
+	end
+
+	-- Fishes one water until its quick fish are done or the time is up.
+	local function fishWater(T, area, water, set, seconds)
+		local root = player.Character.PrimaryPart
+		local spots, parts = stands(water)
+		if #spots == 0 then
+			-- The water loads only around you, so it goes closer first.
+			local _, some = left(set)
+			if some then
+				T.note = "Going to " .. water
+				A.goFish(some)
+				task.wait(1.5)
+				if T.stop or T.hurt or not player.Character or not player.Character.PrimaryPart then return "stop" end
+				root = player.Character.PrimaryPart
+				spots, parts = stands(water)
+			end
+		end
+		log("auto complete", area, water, "spots", #spots, "waters", parts)
+		if #spots == 0 then return "no spot" end
+		local t0 = os.clock()
+		for _, s in spots do
+			if T.stop or T.hurt or left(set) == 0 or os.clock() - t0 > seconds then break end
+			if not lineIn() then return "line stuck" end
+			local char, hum = player.Character, player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			root = char and char.PrimaryPart
+			if not root or not hum or hum.Health <= 0 then return "stop" end
+			T.note = "Moving to " .. water
+			root.AssemblyLinearVelocity = Vector3.zero
+			char:PivotTo(CFrame.lookAt(s.spot, Vector3.new(s.look.X, s.spot.Y, s.look.Z)))
+			task.wait(1.2)
+			if (root.Position - s.spot).Magnitude > 12 then
+				log("auto complete, did not stay at", tostring(s.spot), "now", tostring(root.Position))
+				continue
+			end
+			A.useBestRod(set)
+			local name = player:GetAttribute("CurrentRod")
+			local rod = name and (char:FindFirstChild(name) or player.Backpack:FindFirstChild(name))
+			if not rod then return "no rod" end
+			if rod.Parent ~= char then
+				hum:UnequipTools()
+				hum:EquipTool(rod)
+				task.wait(0.6)
+			end
+			root.CFrame = CFrame.lookAt(root.Position, Vector3.new(s.look.X, root.Position.Y, s.look.Z))
+			A.forceCast = true
+			local good, misses, checked, quietSince, was = 0, 0, false, os.clock(), 0
+			while A.alive and not T.stop and not T.hurt and os.clock() - t0 < seconds do
+				task.wait(0.2)
+				local n = left(set)
+				if n == 0 then break end
+				T.note = string.format("%s, %d left here", area, n)
+				local tool, state = heldRod()
+				if not tool then
+					if os.clock() - quietSince > 15 then break end
+					continue
+				end
+				if state.Value ~= was then was, quietSince = state.Value, os.clock() end
+				if state.Value <= READY then
+					checked = false
+					-- Nothing goes out from here, so the next spot is tried.
+					if os.clock() - quietSince > 20 then
+						log("auto complete, no cast from here")
+						break
+					end
+				elseif state.Value >= SEARCHING and not checked then
+					local bobber = tool:FindFirstChild("bobber")
+					if bobber and (state.Value > SEARCHING or bobber.AssemblyLinearVelocity.Magnitude < 8 and os.clock() - quietSince > 1) then
+						-- A bite proves there is water, the box tells which one.
+						local fits = false
+						for _, z in workspace.zones.fishing:GetChildren() do
+							fits = fits or z:IsA("BasePart") and z.Name == water and within(z, bobber.Position, -3)
+						end
+						if fits or state.Value > SEARCHING then
+							checked = true
+							if fits then good += 1 else misses += 1 end
+							if good + misses <= 2 or not fits then
+								log(string.format("auto complete, bobber %.0f studs away, wanted %.0f, %s", ((bobber.Position - root.Position) * FLAT).Magnitude, ((s.look - root.Position) * FLAT).Magnitude, fits and "right water" or "wrong water"))
+							end
+							if not fits and misses >= 2 and misses > good then break end
+						end
+					end
+					if checked then
+						-- nothing more to look at for this cast
+					elseif state.Value == SEARCHING and os.clock() - quietSince > 8 then
+						checked = true
+						misses += 1
+						log("auto complete, the bobber is not in water")
+						if misses >= 2 and misses > good then break end
+					end
+				end
+			end
+			A.forceCast = false
+			if good >= 3 and good > misses then break end -- a good spot that ended by itself
+		end
+		lineIn()
+		if T.hurt or T.stop then return "stop" end
+		return left(set) == 0 and "done" or "time"
+	end
+
+	local function run(T)
+		local E = A.ease
+		while A.alive and not T.stop do
+			-- Getting hurt or dying ends the area, not the run. The third time ends the run.
+			local char = player.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if T.hurt or not hum or hum.Health <= 0 then
+				A.forceCast = false
+				T.hurts += 1
+				if T.area then T.skip[T.area] = true end
+				log("auto complete, hurt in", T.area or "?", "times", T.hurts)
+				if T.hurts >= 3 then
+					T.stop = "Auto complete stopped, you got hurt 3 times"
+				end
+				T.note = "Getting you to safety"
+				if hum and hum.Health > 0 then
+					lineIn()
+					for _, r in A.regions do
+						if r.name == "Moosewood" then A.travel(r) end
+					end
+				end
+				local t0 = os.clock()
+				repeat
+					task.wait(1)
+					hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+				until T.stop or hum and hum.Health >= hum.MaxHealth * 0.9 or os.clock() - t0 > 60
+				T.hp, T.hurt = nil, false
+				if T.stop then break end
+			end
+			T.note = "Picking the next area"
+			E.build()
+			local pick, groups
+			for _, a in E.sorted("Easy") do
+				if a.open and a.go and a.quick > 0 and not T.skip[a.name] then
+					local by, any = {}, false
+					for name in a.set do
+						local water = E.fish[name] and E.fish[name].water
+						if water and not T.slow[name] then
+							by[water] = by[water] or { water = water, set = {}, n = 0, time = 0 }
+							by[water].set[name] = true
+							by[water].n += 1
+							by[water].time = math.max(by[water].time, E.fish[name].time)
+							any = true
+						end
+					end
+					if any then pick, groups = a, by break end
+					T.skip[a.name] = true
+				end
+			end
+			if not pick then
+				T.stop = string.format("Auto complete is done, %d new fish", T.new())
+				break
+			end
+			T.area = pick.name
+			log("auto complete, next area", pick.name, "quick", pick.quick, "about", math.ceil(pick.minutes), "min")
+			lineIn()
+			if A.areaHere() ~= pick.name then
+				T.note = "Going to " .. pick.name
+				pick.go()
+				task.wait(2)
+			end
+			local order = {}
+			for _, g in groups do table.insert(order, g) end
+			table.sort(order, function(a, b) return a.n > b.n end)
+			for _, g in order do
+				if T.stop or T.hurt or not A.alive then break end
+				-- Long enough to get the rarest one nine times out of ten, 45 minutes at most.
+				local why = fishWater(T, pick.name, g.water, g.set, math.clamp(g.time * 2.3, 240, 2700))
+				log("auto complete,", pick.name, g.water, why, "new so far", T.new())
+				if why ~= "stop" then
+					for name in g.set do T.slow[name] = true end
+				end
+			end
+			if not T.stop and not T.hurt then T.skip[pick.name] = true end
+			task.wait(1)
+		end
+		A.forceCast = false
+		lineIn()
+		A.tour = nil
+		T.note = ""
+		if A.alive then
+			notify(type(T.stop) == "string" and T.stop or string.format("Auto complete off, %d new fish", T.new()))
+			log("auto complete ended", tostring(T.stop), "new", T.new())
+			A.controls.tour:Set(false)
+		end
+	end
+
+	function A.runTour(on)
+		local now = A.tour
+		if not on then
+			if now then
+				now.stop = now.stop or true
+				A.forceCast = false
+			end
+			return
+		end
+		if now then return end
+		local block = A.hunting and "Turn off Auto harpoon or Complete this area first" or (A.travelling or A.selling or A.searching) and "Wait for the trip to end" or not (cfg.shake and cfg.reel) and "Turn on Auto shake and Auto reel first" or nil
+		if block then
+			notify(block)
+			return task.defer(function() A.controls.tour:Set(false) end)
+		end
+		if cfg.cast then A.controls.cast:Set(false) end
+		local before = Bestiary:GetDiscoveryCounts(player, "All")
+		local T = { skip = {}, slow = {}, hurts = 0, note = "Starting", started = os.clock(), before = before }
+		function T.new() return (Bestiary:GetDiscoveryCounts(player, "All")) - before end
+		A.tour = T
+		task.spawn(function()
+			local ok, e = pcall(run, T)
+			if ok then return end
+			log("auto complete error", e)
+			A.forceCast, A.tour = false, nil
+			if A.alive then
+				notify("Auto complete failed, see the console")
+				A.controls.tour:Set(false)
+			end
+		end)
+	end
+
+	table.insert(conns, RunService.Heartbeat:Connect(function()
+		local T = A.tour
+		if not T then return end
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+		T.hp = math.max(T.hp or 0, hum.Health)
+		if hum.Health < T.hp - 15 and not T.hurt then
+			T.hurt = true
+			A.forceCast = false
+			log("auto complete, health", math.floor(hum.Health), "at", tostring(player.Character:GetPivot().Position))
+		end
+	end))
+end
+A.buildTour()
+
 function A.buildBestiary()
 	local tab = ui:Tab("Bestiary")
 	local Bestiary = require(RS.shared.modules.Bestiary)
@@ -5954,6 +6325,7 @@ function A.buildBestiary()
 	local browse, order = nil, "Easy" -- area picked in the list below
 	local easy = tab:Section("Easiest areas for you, click one")
 	local showAreas
+	A.controls.tour = easy:Toggle({ name = "Auto complete all areas", desc = "Travels to each green area and catches its quick fish", value = false, callback = function(v) A.runTour(v) end })
 	A.controls.areaOrder = easy:Choice({ name = "Sort by", desc = "New fish per minute, or fewest left", options = { "Easy", "Closest" }, value = order, callback = function(v)
 		order = v
 		showAreas()
@@ -9289,6 +9661,8 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 		ui:SetStatus("Pulling", true)
 	elseif A.hunting then
 		ui:SetStatus(A.hunting.note, true)
+	elseif A.tour then
+		ui:SetStatus(A.tour.note, true)
 	elseif A.reel then
 		ui:SetStatus("Reeling", true)
 	elseif A.breathing then
