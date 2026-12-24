@@ -99,11 +99,13 @@ local cfg = {
 	rushAlarm = false, -- mute the game and chime when an Ornament Rush starts
 	eventBuys = {},    -- event items you bought, so the guide moves on
 	questGuide = false, -- lead you through the picked quest guide, pauses the Fischmas one
+	appraiseFor = {},  -- mutations auto appraise stops at
+	appraiseMax = 25000, -- C$ one auto appraise run spends at most
 	log = true,
 	key = "Home",
 	size = "Normal",
 }
-local LIMITS = { perfectCatch = { 0, 100 }, perfectCast = { 0, 100 }, castDelay = { 0, 5 }, speed = { 1, 3 }, shakeRate = { 1, 4 }, pullRate = { 2, 10 }, zoneRange = { 100, 1500 }, huntRange = { 50, 1000 }, swimSpeed = { 1.5, 5 }, glideSpeed = { 1.5, 5 } }
+local LIMITS = { perfectCatch = { 0, 100 }, perfectCast = { 0, 100 }, castDelay = { 0, 5 }, speed = { 1, 3 }, shakeRate = { 1, 4 }, pullRate = { 2, 10 }, zoneRange = { 100, 1500 }, huntRange = { 50, 1000 }, swimSpeed = { 1.5, 5 }, glideSpeed = { 1.5, 5 }, appraiseMax = { 1000, 500000 } }
 
 local HttpService = game:GetService("HttpService")
 local CONFIG = "fisch_auto_config.json"
@@ -7528,6 +7530,231 @@ function A.buildTotems()
 end
 A.buildTotems()
 
+-- Appraises the fish in your hand until it has a mutation you picked. Every try is one normal, paid appraisal.
+function A.buildAppraise()
+	local Mutations = require(RS.shared.modules.fishing.mutations).Mutations
+	local GREEN, GOLD = Color3.fromRGB(80, 255, 130), Color3.fromRGB(255, 214, 90)
+	local P = { tries = 0, spent = 0, gap = 0.3, state = "Idle", last = "None yet" }
+	A.appraise = P
+
+	-- Only the mutations an appraiser can roll. 7% of tries give one, shared out by these weights.
+	local pool, weight = {}, 0
+	for name, m in Mutations do
+		local c = tonumber(m.Chance) or 0
+		if c > 0 and m.Obtainable ~= false and not m.BlockAppraisal then
+			table.insert(pool, { name = name, chance = c, worth = m.PriceMultiply or 1, color = typeof(m.Color) == "Color3" and m.Color or nil })
+			weight += c
+		end
+	end
+	table.sort(pool, function(a, b) return a.name < b.name end)
+	P.pool = pool
+	for name in cfg.appraiseFor do
+		local known = false
+		for _, m in pool do known = known or m.name == name end
+		if not known then cfg.appraiseFor[name] = nil end
+	end
+
+	local net = RS.packages.Net["RF/DialogInteract"]
+	table.insert(conns, RS.events.dialogstart.OnClientEvent:Connect(function(npc, _, d)
+		if type(npc) == "table" and typeof(npc.npc) == "Instance" then P.talk = { npc = npc.npc, lines = d.dialog } end
+	end))
+
+	local function held()
+		local char = player.Character
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		local link = tool and tool:FindFirstChild("link")
+		if not link then return nil end
+		return link.Value, Inventory:TryIndex({ "Inventory", link.Value })
+	end
+	local function appraiser()
+		local root = rootOf(player)
+		for _, n in root and workspace.world.npcs:GetChildren() or {} do
+			if n.Name:find("Appraiser") and n:IsA("Model") and (n:GetPivot().Position - root.Position).Magnitude < 13 then return n end
+		end
+	end
+	local function talking(npc)
+		local link = player.Character and player.Character:FindFirstChild("dialoglink")
+		return link ~= nil and link.Value == npc
+	end
+	-- The answer that leads on to an appraisal.
+	local function answer(line)
+		for i, c in line.choices or {} do
+			local s = (c.text or ""):lower()
+			if c.callback and (s:find("appraise") or s:find("^yes")) and not s:find("how") and not s:find("price") then return i end
+		end
+	end
+	-- A talk opened before the script loaded was never seen, so its lines come from memory.
+	local function openTalk()
+		for _, t in getgc(true) do
+			local lines = type(t) == "table" and rawget(t, "locked") ~= nil and rawget(t, "dialog")
+			if type(lines) == "table" and type(lines[1]) == "table" and answer(lines[1]) then return lines end
+		end
+	end
+	local function words(line, data)
+		local s = (line and line.text or ""):gsub("<%$(%w+)%$>", function(k) return tostring(type(data) == "table" and data[k] or "") end)
+		return (s:gsub("<[^>]->", ""))
+	end
+
+	-- Returns true and the mutation, or false and why it stopped.
+	local function run()
+		if not next(cfg.appraiseFor) then return false, "Pick a mutation first" end
+		local id, item = held()
+		if not item or not item.sub or not FishLib[item.name] then return false, "Hold the fish you want to appraise" end
+		if item.sub.Favourited then return false, "That one is a favorite. Unfavorite it first" end
+		if cfg.appraiseFor[item.sub.Mutation or ""] then return false, "It is already " .. item.sub.Mutation end
+		local npc = appraiser()
+		if not npc then return false, "Stand next to an Appraiser first" end
+		if not talking(npc) or not P.talk or P.talk.npc ~= npc then
+			local open = talking(npc) and openTalk()
+			P.talk = open and { npc = npc, lines = open } or nil
+			for _ = 1, P.talk and 0 or 3 do
+				local prompt = npc:FindFirstChildWhichIsA("ProximityPrompt", true)
+				if prompt then fireproximityprompt(prompt) end
+				local t0 = os.clock()
+				while not P.talk and os.clock() - t0 < 1.2 do task.wait() end
+				if P.talk then break end
+			end
+			if not P.talk or P.talk.npc ~= npc then return false, "The Appraiser did not answer" end
+		end
+		local lines, lineFor = P.talk.lines, {}
+		for _, l in lines do
+			if l.cs_await then lineFor[l.cs_await] = l end
+		end
+
+		local line, data, lastAt, waits = lines[1], nil, nil, 0
+		while P.on and A.alive do
+			local pick = answer(line)
+			if not pick then return false, words(line, data) end
+			local cost = type(data) == "table" and tonumber((tostring(data.AppraiseCost or ""):gsub(",", ""))) or nil
+			if cost and P.spent + cost > cfg.appraiseMax then return false, "Spending limit reached" end
+			-- The game wants a short break between two appraisals.
+			while P.on and lastAt and os.clock() - lastAt < P.gap do task.wait() end
+			if not P.on then break end
+			if held() ~= id then return false, "You put the fish away" end
+			if not player.Character:FindFirstChild("dialoglink") then return false, "You left the Appraiser" end
+			local at = os.clock()
+			local key, extra = net:InvokeServer(line.nodeIndex, pick)
+			wake()
+			if key == "error" then
+				local why = words({ text = "<$ErrorMessage$>" }, extra)
+				waits += 1
+				if not why:lower():find("wait") or waits > 25 then return false, why end
+				-- Too early. The break grows until it fits.
+				P.gap = math.min(3, lastAt and math.max(P.gap, at - lastAt) + 0.1 or P.gap + 0.1)
+				continue
+			end
+			waits = 0
+			local nextLine = lineFor[key]
+			if not nextLine then return false, "The Appraiser ended the talk" end
+			if key ~= "preappraise" then
+				if nextLine.cs_trigger or key == "nofish" then return false, words(nextLine, extra) end
+				-- The new fish has to be in your hand before the next try, or a good one is rolled over.
+				local t0, new, now = os.clock(), nil, nil
+				while os.clock() - t0 < 4 do
+					new, now = held()
+					if new and new ~= id and now and now.sub then break end
+					new = nil
+					task.wait()
+				end
+				if not new then return false, "The fish did not change, so it stopped" end
+				lastAt, id = at, new
+				P.tries += 1
+				P.spent += cost or 0
+				P.last = now.sub.Mutation or "None"
+				P.seen = P.seen or {}
+				P.seen[P.last] = (P.seen[P.last] or 0) + 1
+				if cfg.appraiseFor[now.sub.Mutation or ""] then
+					-- Out of your hand, so nothing rolls it again by accident.
+					local hum = player.Character:FindFirstChildOfClass("Humanoid")
+					if hum then hum:UnequipTools() end
+					return true, now.sub.Mutation
+				end
+			end
+			line, data = nextLine, extra
+		end
+		return false, "Stopped"
+	end
+
+	local tab = ui:Tab("Appraise")
+	P.tab = tab
+	local top = tab:Section("Auto appraise")
+	local typed = ""
+	local button
+	local function finish(ok, hit, why)
+		P.on, P.busy = false, false
+		if not A.alive then return end
+		wake()
+		button:Set("Start")
+		if not ok then
+			log("appraise error", hit)
+			hit, why = false, "Something broke, see the console"
+		end
+		P.state = hit and "Got " .. why or why
+		notify(hit and string.format("Got %s after %s tries. Favorite it now", why, commas(P.tries)) or why)
+		log(string.format("appraise: %s, %d tries, %d C$, break %.2f s", P.state, P.tries, P.spent, P.gap))
+	end
+	function P.start()
+		if P.busy then return end
+		P.on, P.busy, P.tries, P.spent, P.last, P.seen, P.state, P.from = true, true, 0, 0, "None yet", nil, "Appraising", os.clock()
+		button:Set("Stop")
+		task.spawn(function()
+			wake()
+			finish(pcall(run))
+		end)
+	end
+	function P.stop() P.on = false end
+	button = top:Button({ name = "Appraise until I get it", desc = "Hold one fish next to an Appraiser. Each try rolls over its old mutation", text = "Start", callback = function()
+		if P.busy then P.stop() else P.start() end
+	end })
+	A.controls.appraise = button
+	A.controls.appraiseMax = top:Slider({
+		name = "Spend at most", desc = "Stops before a run costs more than this", min = 1000, max = 500000, step = 1000, value = cfg.appraiseMax,
+		format = function(v) return commas(v) .. " C$" end, callback = bind("appraiseMax"),
+	})
+	local sState, sTries, sOdds = top:Info({ name = "Now", value = "Idle" }), top:Info({ name = "Tries and cost", value = "0" }), top:Info({ name = "Chance per try", value = "Pick one" })
+	local want = tab:Section("Mutations you want, click to turn on or off")
+	A.controls.appraiseBox = want:Input({ placeholder = "Type a mutation name", value = "", callback = function(s) typed = plain(s) end })
+	local picks = want:Picks({ max = 40, empty = "An Appraiser cannot give that one", callback = function(name)
+		cfg.appraiseFor[name] = not cfg.appraiseFor[name] and true or nil
+		save()
+		P.refresh()
+	end })
+
+	function P.refresh()
+		local on, odds = {}, 0
+		local npc = appraiser()
+		local rate = npc and npc.Name:find("Drowned") and 0.14 or 0.07
+		local rows, rest = {}, {}
+		for _, m in pool do
+			local wanted = cfg.appraiseFor[m.name]
+			if wanted then odds += rate * m.chance / weight end
+			if wanted or typed == "" or plain(m.name):find(typed, 1, true) then
+				table.insert(wanted and rows or rest, { value = m.name, left = m.name, on = wanted, color = wanted and GREEN or m.color or GOLD,
+					right = string.format("%gx, 1 in %s", m.worth, commas(weight / (rate * m.chance))) })
+			end
+		end
+		table.move(rest, 1, #rest, #rows + 1, rows)
+		picks:Set(rows)
+		sState:Set(P.busy and "Last: " .. P.last or #P.state < 22 and P.state or "Stopped")
+		sTries:Set(string.format("%s, %s C$", commas(P.tries), commas(P.spent)))
+		sOdds:Set(odds > 0 and "1 in " .. commas(1 / odds) or "Pick one")
+	end
+	task.spawn(function()
+		while A.alive do
+			wake()
+			if ui.window.Visible and ui.current == tab then
+				local ok, e = pcall(P.refresh)
+				if not ok and P.err ~= e then
+					P.err = e
+					log("appraise tab error", e)
+				end
+			end
+			task.wait(0.3)
+		end
+	end)
+end
+A.buildAppraise()
+
 local stats = ui:Tab("Stats")
 local session = stats:Section("This session")
 local sCaught = session:Info({ name = "Caught", value = "0" })
@@ -7648,6 +7875,7 @@ function A.unload()
 	if A.stopAlarm then pcall(A.stopAlarm) end
 	if A.stopQuests then A.stopQuests() end
 	if A.stopTotems then A.stopTotems() end
+	if A.appraise then A.appraise.on = false end
 	hideZones()
 	hideWorth()
 	A.hideHook()
