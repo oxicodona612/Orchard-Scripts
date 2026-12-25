@@ -5857,6 +5857,7 @@ function A.buildEase()
 
 	function E.build()
 		local seen, homes, slice = {}, {}, os.clock()
+		local pearls = {} -- chances of everything that comes out of one kind of Clam
 		local shut, lock = {}, {} -- waters the server keeps closed for you, and the fish in them
 		local function rest()
 			if os.clock() - slice > 0.004 then
@@ -5913,10 +5914,14 @@ function A.buildEase()
 					if not Pools[water].IsHunt and fixed then
 						local p = chance(water, from or name)
 						if from then
-							-- One pearl out of each Clam, split by their own chances.
-							local sum = 0
-							for other in set do if A.comesFrom(other) == from then sum += tonumber(FishLib[other].Chance) or 0 end end
-							p *= (tonumber(FishLib[name].Chance) or 0) / math.max(sum, 1)
+							-- One pearl out of each Clam, split by their own chances. The ones you own count too.
+							if not pearls[from] then
+								pearls[from] = 0
+								for other in FishLib do
+									if A.comesFrom(other) == from then pearls[from] += tonumber(FishLib[other].Chance) or 0 end
+								end
+							end
+							p *= (tonumber(FishLib[name].Chance) or 0) / math.max(pearls[from], 1)
 						end
 						if p > 0 then
 							waters[water] = waters[water] or {}
