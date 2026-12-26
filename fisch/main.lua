@@ -147,13 +147,19 @@ local UI = (function()
   Menu library for Fisch Auto
   Engine : Roblox, Luau. Loaded by fisch_auto.lua through readfile.
 
-  local ui  = UI.new({ title = "Fisch Auto", key = "Home", size = "Normal" })
+  local ui  = UI.new({ title = "Fisch Auto", key = "Home", size = "Normal", groups = {
+     { "Catch", Color3, { "Fishing", "fish", "One line about the page" } } } })
+     The groups set the sidebar: caption, color, then { page name, icon, description, short name } for each page.
   local tab = ui:Tab("Fishing")
+  local sub = tab:Sub("Side quests")  a page inside a page, both show as buttons under the header
+  tab:Hero()                   water scene, Set(title, line)
+  tab:Stats({ "Caught" })      a strip of numbers, Set({ "12" })
   local sec = tab:Section("Automation")
   sec:Toggle({ name, desc, value, callback })
   sec:Slider({ name, desc, min, max, step, value, format, callback })
   sec:Choice({ name, desc, options, value, callback })
   sec:Button({ name, desc, text, callback })
+  sec:Tiles({ { name, icon, control } })  big switches for controls that exist, or { name, icon, callback } for actions
   sec:Action({ text, callback })  small button beside the section title, Set(shown)
   sec:Keybind({ name, desc, value, callback })
   sec:Info({ name, value })
@@ -165,6 +171,7 @@ local UI = (function()
      callback(region) runs on a normal click, spot(region, x, z) on a click while zoomed.
      Mark(x, z) pins one spot, Mark() removes it.
      draw(view, put, current) fills the zoomed image, view = { region, x, z, span, w, h }.
+  tab:Clear(sec) removes every section but one.
   ui:AddSearch() puts a search box in the header, call it after the last tab.
   Every control returns an object with :Set(value). List has :Push(left, right).
   Map has :You(x, z), :Dock(x, z), :Note(text), :Zoom(region) and .hover, the region under the mouse.
@@ -177,26 +184,35 @@ local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 
 local COLOR = {
-	base = Color3.fromRGB(11, 19, 23),
-	panel = Color3.fromRGB(17, 28, 33),
-	card = Color3.fromRGB(24, 38, 44),
-	raised = Color3.fromRGB(38, 57, 65),
-	line = Color3.fromRGB(36, 53, 60),
-	text = Color3.fromRGB(232, 240, 240),
-	sub = Color3.fromRGB(145, 168, 173),
-	accent = Color3.fromRGB(255, 107, 74),
-	foam = Color3.fromRGB(240, 244, 238),
-	sea = Color3.fromRGB(16, 47, 58),
-	land = Color3.fromRGB(196, 184, 146),
+	base = Color3.fromRGB(8, 15, 40),
+	deep = Color3.fromRGB(9, 36, 66),
+	rail = Color3.fromRGB(16, 30, 74),
+	panel = Color3.fromRGB(15, 28, 64),
+	card = Color3.fromRGB(21, 39, 84),
+	raised = Color3.fromRGB(42, 66, 126),
+	line = Color3.fromRGB(38, 62, 118),
+	text = Color3.fromRGB(242, 247, 255),
+	sub = Color3.fromRGB(168, 188, 228),
+	ink = Color3.fromRGB(8, 14, 34),
+	accent = Color3.fromRGB(255, 112, 82),
+	foam = Color3.fromRGB(246, 250, 255),
+	sea = Color3.fromRGB(12, 74, 112),
+	land = Color3.fromRGB(236, 214, 150),
 }
-local SIZES = { Small = 0.85, Normal = 1, Large = 1.2 }
-local W, H = 640, 500
+local SIZES = { Small = 0.82, Normal = 1, Large = 1.2 }
+local W, H = 1000, 690
+local RAIL, PAD, GAP = 212, 24, 16
+local PANEL = W - RAIL - 10
+local INNER = PANEL - PAD * 2
+local HALF = (INNER - GAP) / 2
 
 local FAMILY = "rbxasset://fonts/families/BuilderSans.json"
 local FONT = {
 	regular = Font.new(FAMILY, Enum.FontWeight.Regular),
 	medium = Font.new(FAMILY, Enum.FontWeight.Medium),
 	bold = Font.new(FAMILY, Enum.FontWeight.Bold),
+	-- Roblox's own icon font. The text of a label is the name of its icon.
+	icon = Font.new("rbxasset://LuaPackages/Packages/_Index/BuilderIcons/BuilderIcons/BuilderIcons.json", Enum.FontWeight.Bold),
 }
 
 -- Graft drops a thread's menu access after a yield while it still reports level 8, and it ignores a request for the level
@@ -224,6 +240,8 @@ local function make(class, props, children)
 end
 
 local function corner(r) return make("UICorner", { CornerRadius = UDim.new(0, r) }) end
+local function edge(color, alpha) return make("UIStroke", { Color = color or COLOR.line, Transparency = alpha or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }) end
+local function fade(a, b, turn) return make("UIGradient", { Color = ColorSequence.new(a, b), Rotation = turn or 90 }) end
 
 local function text(props)
 	props.BackgroundTransparency = 1
@@ -235,6 +253,13 @@ local function text(props)
 	return make("TextLabel", props)
 end
 
+local function icon(name, size, color, position, parent)
+	return make("TextLabel", {
+		Name = "Icon", Text = name, FontFace = FONT.icon, TextSize = size, TextColor3 = color, BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = position, Size = UDim2.fromOffset(size + 4, size + 4), Parent = parent,
+	})
+end
+
 local function tween(o, t, goal, style)
 	local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
 	tw:Play()
@@ -242,6 +267,9 @@ local function tween(o, t, goal, style)
 end
 
 local function pretty(key) return (key:gsub("(%l)(%u)", "%1 %2")) end
+
+-- About how wide a text is, because the real width is only known a frame later.
+local function long(s, size) return (utf8.len(s) or #s) * size * 0.39 end
 
 local function isPress(input)
 	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
@@ -253,7 +281,7 @@ UI.__index, Tab.__index, Section.__index = UI, Tab, Section
 ---------------------------------------------------------------- window
 
 function UI.new(opt)
-	local self = setmetatable({ conns = {}, tabs = {}, index = {}, targets = {}, inputLog = {}, open = true, key = opt.key or "Home", busy = false }, UI)
+	local self = setmetatable({ conns = {}, tabs = {}, index = {}, targets = {}, inputLog = {}, live = {}, open = true, key = opt.key or "Home", busy = false }, UI)
 	self.scale = SIZES[opt.size] or 1
 	self.action = "FischMenu" .. tostring(math.random(1e6, 9e6))
 
@@ -266,50 +294,98 @@ function UI.new(opt)
 
 	self.window = make("Frame", {
 		Name = "Window", Active = true, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(W, H), BackgroundColor3 = COLOR.base, Visible = false, Parent = self.gui,
-	}, { corner(12), make("UIStroke", { Color = COLOR.line, Thickness = 1 }) })
+		Size = UDim2.fromOffset(W, H), BackgroundColor3 = Color3.new(1, 1, 1), Visible = false, Parent = self.gui,
+	}, { corner(18), fade(COLOR.base, COLOR.deep, 70) })
+	make("UIGradient", { Rotation = 35, Color = ColorSequence.new(Color3.fromRGB(80, 214, 235), COLOR.accent), Transparency = NumberSequence.new(0.35),
+		Parent = make("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1.5, Parent = self.window }) })
 	self.windowScale = make("UIScale", { Parent = self.window })
 	-- A visible Modal button frees the cursor when the camera has it locked.
 	make("TextButton", { Modal = true, Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(1, 1), Parent = self.window })
 
+	-- Sidebar, with bubbles that rise behind the page names.
+	local rail = make("Frame", {
+		Name = "Rail", BackgroundColor3 = Color3.new(1, 1, 1), Position = UDim2.fromOffset(10, 10), Size = UDim2.new(0, RAIL - 10, 1, -20), ClipsDescendants = true, Parent = self.window,
+	}, { corner(12), fade(COLOR.rail, Color3.fromRGB(12, 74, 112)) })
+	local bubbles = {}
+	for i = 1, 9 do
+		local size = 5 + i * 7 % 13
+		bubbles[i] = { x = (i * 47) % 180 + 10, speed = 14 + size * 1.6, phase = i * 83, size = size,
+			dot = make("Frame", { BackgroundColor3 = COLOR.foam, BackgroundTransparency = 0.94, Size = UDim2.fromOffset(size, size), Parent = rail }, { corner(size), edge(COLOR.foam, 0.82) }) }
+	end
+	local tall = H - 20
+
 	-- Brand block. The bobber dips while the script works.
-	local brand = make("TextButton", { Name = "Brand", Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(164, 64), Parent = self.window })
-	self.bobber = make("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(28, 32), Size = UDim2.fromOffset(20, 20),
-		BackgroundColor3 = Color3.new(1, 1, 1), Parent = brand,
-	}, {
-		make("UICorner", { CornerRadius = UDim.new(1, 0) }),
-		make("UIGradient", { Rotation = 90, Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, COLOR.accent), ColorSequenceKeypoint.new(0.5, COLOR.accent),
-			ColorSequenceKeypoint.new(0.51, COLOR.foam), ColorSequenceKeypoint.new(1, COLOR.foam),
-		}) }),
-	})
-	text({ Text = opt.title or "Menu", FontFace = FONT.bold, TextSize = 18, Position = UDim2.fromOffset(48, 13), Size = UDim2.fromOffset(112, 20), Parent = brand })
-	self.status = text({ Text = "Waiting for a cast", TextColor3 = COLOR.sub, TextSize = 14, Position = UDim2.fromOffset(48, 33), Size = UDim2.fromOffset(114, 16), Parent = brand })
+	local brand = make("TextButton", { Name = "Brand", Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 68), Parent = rail })
+	local function float(size, parent)
+		return make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(size, size), BackgroundColor3 = Color3.new(1, 1, 1), Parent = parent }, {
+			make("UICorner", { CornerRadius = UDim.new(1, 0) }),
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, COLOR.accent), ColorSequenceKeypoint.new(0.5, COLOR.accent),
+				ColorSequenceKeypoint.new(0.51, COLOR.foam), ColorSequenceKeypoint.new(1, COLOR.foam),
+			}) }),
+		})
+	end
+	self.float = float
+	self.bobber = float(28, brand)
+	text({ Text = opt.title or "Menu", FontFace = FONT.bold, TextSize = 21, Position = UDim2.fromOffset(56, 13), Size = UDim2.new(1, -62, 0, 23), Parent = brand })
+	self.status = text({ Text = "Waiting for a cast", TextColor3 = COLOR.sub, TextSize = 14, Position = UDim2.fromOffset(56, 36), Size = UDim2.new(1, -62, 0, 17), Parent = brand })
 
-	self.nav = make("Frame", { Name = "Nav", BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 72), Size = UDim2.new(0, 148, 1, -112), Parent = self.window },
-		{ make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
-	self.hint = text({ TextColor3 = COLOR.sub, TextSize = 13, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 18, 1, -12), Size = UDim2.fromOffset(140, 16), Parent = self.window })
+	self.nav = make("Frame", { Name = "Nav", BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 72), Size = UDim2.new(1, -16, 1, -100), Parent = rail })
+	-- The colored bar slides to the page you open.
+	self.glider = make("Frame", { Name = "Glider", BackgroundColor3 = COLOR.accent, Size = UDim2.new(1, 0, 0, 32), Parent = self.nav }, { corner(9) })
+	self.pages, self.bottom = {}, 0
+	for _, g in opt.groups or {} do
+		if g[1] ~= "" then
+			text({ Text = g[1], FontFace = FONT.bold, TextSize = 13, TextColor3 = g[2], Position = UDim2.fromOffset(12, self.bottom + 5), Size = UDim2.new(1, -20, 0, 16), Parent = self.nav })
+			self.bottom += 24
+		end
+		for i = 3, #g do
+			self.pages[g[i][1]] = { icon = g[i][2], desc = g[i][3], short = g[i][4], color = g[2], y = self.bottom }
+			self.bottom += 33
+		end
+	end
+	self.hint = text({ TextColor3 = COLOR.sub, TextSize = 13, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 20, 1, -8), Size = UDim2.fromOffset(170, 16), Parent = rail })
 
-	self.panel = make("Frame", {
-		Name = "Panel", BackgroundColor3 = COLOR.panel, Position = UDim2.fromOffset(164, 8), Size = UDim2.new(1, -172, 1, -16), Parent = self.window,
-	}, { corner(8) })
-	local header = make("TextButton", { Name = "Header", Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 52), Parent = self.panel })
-	self.heading = text({ Text = "", FontFace = FONT.bold, TextSize = 22, Position = UDim2.fromOffset(18, 14), Size = UDim2.new(1, -36, 0, 26), Parent = header })
+	-- Page side. The header takes the color of the page.
+	self.panel = make("Frame", { Name = "Panel", BackgroundTransparency = 1, Position = UDim2.fromOffset(RAIL, 0), Size = UDim2.fromOffset(PANEL, H), Parent = self.window })
+	self.glow = make("Frame", { Name = "Glow", BackgroundColor3 = COLOR.accent, Position = UDim2.fromOffset(8, 10), Size = UDim2.new(1, -8, 0, 150), Parent = self.panel },
+		{ corner(12), make("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(0.76, 1) }) })
+	local header = make("TextButton", { Name = "Header", Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 84), Parent = self.panel })
+	self.badge = make("Frame", { BackgroundColor3 = COLOR.accent, Position = UDim2.fromOffset(PAD, 22), Size = UDim2.fromOffset(46, 46), Parent = header }, { corner(12) })
+	self.badgeIcon = icon("fish", 28, COLOR.ink, UDim2.fromScale(0.5, 0.5), self.badge)
+	self.heading = text({ Text = "", FontFace = FONT.bold, TextSize = 27, Position = UDim2.fromOffset(PAD + 60, 18), Size = UDim2.new(1, -(PAD * 2 + 330), 0, 30), Parent = header })
+	self.about = text({ Text = "", TextSize = 15, TextColor3 = COLOR.sub, Position = UDim2.fromOffset(PAD + 60, 48), Size = UDim2.new(1, -(PAD * 2 + 330), 0, 20), Parent = header })
 
 	self.toasts = make("Frame", {
-		Name = "Toasts", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -20, 1, -20), Size = UDim2.fromOffset(300, 240), Parent = self.gui,
+		Name = "Toasts", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -20, 1, -96), Size = UDim2.fromOffset(360, 320), Parent = self.gui,
 	}, { make("UIListLayout", { Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Bottom, HorizontalAlignment = Enum.HorizontalAlignment.Right, SortOrder = Enum.SortOrder.LayoutOrder }) })
 
 	self:_drag(brand)
 	self:_drag(header)
+	local shut = make("Frame", { Name = "Close", BackgroundColor3 = COLOR.raised, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -PAD, 0, 27), Size = UDim2.fromOffset(36, 36), Parent = self.panel }, { corner(10) })
+	icon("x-small", 24, COLOR.text, UDim2.fromScale(0.5, 0.5), shut)
+	local closing = self:_target(shut, function()
+		self:Show(false)
+		self:Notify(pretty(self.key) .. " opens the menu again", 3)
+	end)
+	closing.hover = function(on) tween(shut, 0.12, { BackgroundColor3 = on and COLOR.accent or COLOR.raised }) end
+
 	self:_input()
+	self:_hover()
 	self:_bind()
 	local t0 = os.clock()
 	self:_on(RunService.Heartbeat, function()
 		if not self.window.Visible then return end
-		local dip = self.busy and math.sin((os.clock() - t0) * 6) * 3 or 0
-		self.bobber.Position = UDim2.fromOffset(28, 32 + dip)
+		local t = os.clock() - t0
+		self.bobber.Position = UDim2.fromOffset(32, 34 + (self.busy and math.sin(t * 6) * 4 or math.sin(t * 1.6) * 1.5))
+		for _, b in bubbles do
+			local up = (t * b.speed + b.phase) % (tall + 40)
+			b.dot.Position = UDim2.fromOffset(b.x + math.sin(t * 1.2 + b.phase) * 5, tall + 10 - up)
+		end
+		if self.current then
+			self:_arrange(self.current)
+			for _, fn in self.live[self.current] or {} do fn(t) end
+		end
 	end)
 	self:_on(self.gui:GetPropertyChangedSignal("AbsoluteSize"), function()
 		if self.open then self.windowScale.Scale = self:_fit() end
@@ -337,10 +413,10 @@ end
 
 -- Input runs on one loop with its own hit test. Under Orchard, GuiButton.Activated and
 -- MouseButton1 events get lost at times, so the loop also polls the button state each frame.
--- target = { obj, pad, press(x, y), move(x, y) }. Later targets sit on top of earlier ones.
+-- target = { obj, pad, press(x, y), move(x, y), hover(on) }. Later targets sit on top of earlier ones.
 -- target.always = true is for objects outside the window. They work while the menu is hidden, and the window covers them.
 function UI:_target(obj, press, move, pad)
-	local t = { obj = obj, press = press, move = move, pad = pad or 0 }
+	local t = { obj = obj, press = press, move = move, pad = pad or 0, page = obj:FindFirstAncestorWhichIsA("ScrollingFrame") or false }
 	table.insert(self.targets, t)
 	return t
 end
@@ -350,16 +426,14 @@ function UI:_hit(x, y)
 	local wp, ws = self.window.AbsolutePosition, self.window.AbsoluteSize
 	local open = self.window.Visible
 	local inside = open and x >= wp.X and x <= wp.X + ws.X and y >= wp.Y and y <= wp.Y + ws.Y
+	local page = self.current and self.current.page
+	local pp, ps = page and page.AbsolutePosition, page and page.AbsoluteSize
 	for i = #self.targets, 1, -1 do
 		local t = self.targets[i]
-		if t.always and inside or not t.always and not open or t.shown and not t.shown() then continue end
+		if t.page and (t.page ~= page or y < pp.Y or y > pp.Y + ps.Y) then continue end
+		if t.always and inside or not t.always and not inside or t.shown and not t.shown() then continue end
 		local p, sz = t.obj.AbsolutePosition, t.obj.AbsoluteSize
-		if x >= p.X and x <= p.X + sz.X and y >= p.Y - t.pad and y <= p.Y + sz.Y + t.pad then
-			local page = t.obj:FindFirstAncestorWhichIsA("ScrollingFrame")
-			if not page then return t end
-			local pp, ps = page.AbsolutePosition, page.AbsoluteSize
-			if page.Visible and y >= pp.Y and y <= pp.Y + ps.Y then return t end
-		end
+		if x >= p.X and x <= p.X + sz.X and y >= p.Y - t.pad and y <= p.Y + sz.Y + t.pad then return t end
 	end
 	return nil
 end
@@ -465,14 +539,30 @@ function UI:_bind()
 	self.hint.Text = pretty(self.key) .. " to hide"
 end
 
--- Hides at once and opens with a short pop.
+-- Hover comes from the same hit test, because the engine's own hover events get lost too.
+function UI:_hover()
+	local at, x0, y0 = 0, nil, nil
+	self:_on(RunService.Heartbeat, function()
+		local x, y = self.mouseAt()
+		if x == x0 and y == y0 and os.clock() - at < 0.15 then return end
+		at, x0, y0 = os.clock(), x, y
+		local t = self:_hit(x, y)
+		local last = self.over
+		if t == last then return end
+		self.over = t
+		if last and last.hover then pcall(last.hover, false) end
+		if t and t.hover then t.hover(true) end
+	end)
+end
+
+-- Hides at once and opens with a pop.
 function UI:Show(on)
 	self.open = on
 	if not on and self.typing then self.typing:ReleaseFocus() end
 	local full = self:_fit()
 	self.window.Visible = on
-	self.windowScale.Scale = on and full * 0.97 or full
-	tween(self.windowScale, on and 0.14 or 0, { Scale = full })
+	self.windowScale.Scale = on and full * 0.92 or full
+	tween(self.windowScale, on and 0.24 or 0, { Scale = full }, Enum.EasingStyle.Back)
 end
 
 function UI:SetSize(name)
@@ -486,19 +576,20 @@ function UI:SetStatus(label, busy)
 end
 
 function UI:Notify(message, seconds)
-	local toast = make("Frame", { BackgroundColor3 = COLOR.panel, Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = self.toasts },
-		{ corner(8) })
-	local stroke = make("UIStroke", { Color = COLOR.line, Transparency = 1, Parent = toast })
-	local label = text({ Text = message, TextTransparency = 1, FontFace = FONT.medium, TextSize = 15, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 1, 0), Parent = toast })
-	tween(toast, 0.2, { BackgroundTransparency = 0 })
-	tween(stroke, 0.2, { Transparency = 0 })
-	tween(label, 0.2, { TextTransparency = 0 })
+	local height = long(message, 16) > 280 and 62 or 48
+	local slot = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height), Parent = self.toasts })
+	local color = self.current and self.current.color or COLOR.accent
+	local toast = make("Frame", { BackgroundColor3 = COLOR.card, Position = UDim2.fromScale(1.2, 0), Size = UDim2.fromScale(1, 1), Parent = slot }, { corner(12), edge(color, 0.4) })
+	local tile = make("Frame", { BackgroundColor3 = color, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 9, 0.5, 0), Size = UDim2.fromOffset(32, 32), Parent = toast }, { corner(9) })
+	icon("fish", 20, COLOR.ink, UDim2.fromScale(0.5, 0.5), tile)
+	text({ Text = message, FontFace = FONT.medium, TextWrapped = true, Position = UDim2.fromOffset(52, 0), Size = UDim2.new(1, -64, 1, 0), Parent = toast })
+	tween(toast, 0.35, { Position = UDim2.new() })
 	task.delay(seconds or 3, function()
-		tween(toast, 0.2, { BackgroundTransparency = 1 })
-		tween(stroke, 0.2, { Transparency = 1 })
-		tween(label, 0.2, { TextTransparency = 1 })
-		task.wait(0.22)
-		toast:Destroy()
+		wake()
+		tween(toast, 0.3, { Position = UDim2.fromScale(1.2, 0) }, Enum.EasingStyle.Quad)
+		task.wait(0.32)
+		wake()
+		slot:Destroy()
 	end)
 end
 
@@ -511,57 +602,102 @@ end
 
 ---------------------------------------------------------------- tabs
 
-function UI:Tab(name)
-	local tab = setmetatable({ ui = self, name = name, count = 0 }, Tab)
-	tab.button = make("TextButton", {
-		Name = name, Text = "", BackgroundColor3 = COLOR.card, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = #self.tabs, Parent = self.nav,
-	}, { corner(8) })
-	tab.label = text({ Text = name, FontFace = FONT.medium, TextColor3 = COLOR.sub, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -20, 1, 0), Parent = tab.button })
+function UI:_page(name, info)
+	local tab = setmetatable({ ui = self, name = name, desc = info.desc or "", icon = info.icon or "fish", color = info.color or COLOR.accent, count = 0, top = 88, sections = {} }, Tab)
 	tab.page = make("ScrollingFrame", {
-		Name = name, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 52), Size = UDim2.new(1, -4, 1, -60), Visible = false,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
-		ScrollBarThickness = 4, ScrollBarImageColor3 = COLOR.raised, Parent = self.panel,
-	}, {
-		make("UIListLayout", { Padding = UDim.new(0, 16), SortOrder = Enum.SortOrder.LayoutOrder }),
-		make("UIPadding", { PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 14), PaddingBottom = UDim.new(0, 10) }),
+		Name = name, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, tab.top), Size = UDim2.new(1, -4, 1, -tab.top - 10), Visible = false,
+		CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 6, ScrollBarImageColor3 = COLOR.raised, Parent = self.panel,
 	})
-	self:_target(tab.button, function() self:Select(tab) end).shown = function() return tab.button.Visible end
-	self:_on(tab.button.MouseEnter, function()
-		if self.current ~= tab then tween(tab.label, 0.12, { TextColor3 = COLOR.text }) end
-	end)
-	self:_on(tab.button.MouseLeave, function()
-		if self.current ~= tab then tween(tab.label, 0.12, { TextColor3 = COLOR.sub }) end
-	end)
 	table.insert(self.tabs, tab)
+	return tab
+end
+
+function UI:Tab(name)
+	local info = self.pages[name]
+	if not info then
+		info = { y = self.bottom }
+		if name ~= "Search" then self.bottom += 33 end
+	end
+	local tab = self:_page(name, info)
+	tab.y, tab.short = info.y, info.short
+	tab.button = make("TextButton", { Name = name, Text = "", BackgroundColor3 = COLOR.foam, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, tab.y), Size = UDim2.new(1, 0, 0, 32), ZIndex = 2, Parent = self.nav }, { corner(9) })
+	tab.mark = icon(tab.icon, 20, tab.color, UDim2.new(0, 22, 0.5, 0), tab.button)
+	tab.label = text({ Text = name, FontFace = FONT.medium, TextSize = 17, Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -48, 1, 0), Parent = tab.button })
+	local t = self:_target(tab.button, function() self:Select(tab) end)
+	t.shown = function() return tab.button.Visible end
+	t.hover = function(on)
+		tab.over = on
+		tween(tab.button, 0.12, { BackgroundTransparency = on and self:_root(self.current) ~= tab and 0.9 or 1 })
+	end
 	if #self.tabs == 1 then self:Select(tab) end
 	return tab
 end
 
--- A tab inside this one. Its button shows in the sidebar while you are in either of them.
+function UI:_root(tab) return tab and (tab.parent or tab) end
+
+-- A page inside this one. Both show as buttons under the header while you are in either of them.
 function Tab:Sub(name, short)
-	local sub = self.ui:Tab(name)
-	sub.parent = self
-	sub.label.Text, sub.label.Position, sub.label.Size = short or name, UDim2.fromOffset(28, 0), UDim2.new(1, -34, 1, 0)
-	sub.button.Visible = false
+	local ui = self.ui
+	local function pill(tab, label)
+		local width = long(label, 16) + 34
+		local b = make("TextButton", { Name = label, Text = label, FontFace = FONT.medium, TextSize = 16, TextColor3 = COLOR.sub, BackgroundColor3 = COLOR.card, Position = UDim2.fromOffset(self.used, 0), Size = UDim2.fromOffset(width, 34), Parent = self.bar }, { corner(17) })
+		self.used += width + 8
+		tab.pill = b
+		ui:_target(b, function() ui:Select(tab) end, nil, 2).shown = function() return self.bar.Visible end
+		return b
+	end
+	local function lower(tab)
+		tab.top = 134
+		tab.page.Position, tab.page.Size = UDim2.fromOffset(0, tab.top), UDim2.new(1, -4, 1, -tab.top - 10)
+	end
+	if not self.bar then
+		self.used = 0
+		self.bar = make("Frame", { Name = "Bar", BackgroundTransparency = 1, Position = UDim2.fromOffset(PAD, 88), Size = UDim2.fromOffset(INNER, 34), Visible = false, Parent = ui.panel })
+		pill(self, self.short or self.name)
+		lower(self)
+	end
+	local sub = ui:_page(name, self)
+	sub.parent, sub.bar = self, self.bar
+	sub.button = pill(sub, short or name)
+	sub.label = sub.button
+	lower(sub)
 	return sub
 end
 
 function UI:Select(tab)
+	if self.current == tab then return end
 	self.current = tab
-	self.heading.Text = tab.name
+	self.heading.Text, self.about.Text, self.badgeIcon.Text = tab.name, tab.desc, tab.icon
 	if self.search and tab ~= self.search.tab then self.search.input:Set("") end
+	local root = self:_root(tab)
 	for _, t in self.tabs do
 		local on = t == tab
 		t.page.Visible = on
-		if t.parent then t.button.Visible = on or t.parent == tab or t.parent == tab.parent end
-		tween(t.button, 0.15, { BackgroundTransparency = on and 0 or 1 })
-		tween(t.label, 0.15, { TextColor3 = on and COLOR.text or COLOR.sub })
+		if t.pill then
+			t.bar.Visible = t.bar == tab.bar
+			tween(t.pill, 0.15, { BackgroundColor3 = on and t.color or COLOR.card, TextColor3 = on and COLOR.ink or COLOR.sub })
+		end
+		if t.mark then
+			local lit = t == root
+			tween(t.mark, 0.15, { TextColor3 = lit and COLOR.ink or t.color })
+			tween(t.label, 0.15, { TextColor3 = lit and COLOR.ink or COLOR.text })
+			t.label.FontFace = lit and FONT.bold or FONT.medium
+			if lit then t.button.BackgroundTransparency = 1 end
+		end
 	end
+	self.glider.Visible = not root.hidden
+	tween(self.glider, 0.28, { Position = UDim2.fromOffset(0, root.y or 0), BackgroundColor3 = tab.color })
+	tween(self.badge, 0.2, { BackgroundColor3 = tab.color })
+	tween(self.glow, 0.2, { BackgroundColor3 = tab.color })
+	self:_arrange(tab)
+	tab.page.Position = UDim2.fromOffset(0, tab.top + 14)
+	tween(tab.page, 0.25, { Position = UDim2.fromOffset(0, tab.top) })
 end
 
 -- Search box in the header. It covers every tab, section, control, map island and clickable row of the menu.
 -- Call it once, after all tabs exist.
 function UI:AddSearch()
+	self.pages.Search = { icon = "magnifying-glass", desc = "Enter opens the first one", color = Color3.fromRGB(80, 214, 235), y = 0 }
 	local tab = self:Tab("Search")
 	tab.hidden, tab.button.Visible = true, false
 	local S = { tab = tab }
@@ -589,7 +725,7 @@ function UI:AddSearch()
 			local key = e.tab.name .. "/" .. low
 			if seen[key] then return end
 			seen[key] = true
-			table.insert(hits, { value = e, left = name, right = e.tab.name, color = e.pick and COLOR.land or COLOR.accent, score = score, order = #hits })
+			table.insert(hits, { value = e, left = name, right = e.tab.name, color = e.tab.color, score = score, order = #hits })
 		end
 		for _, t in self.tabs do
 			if not t.hidden then check({ tab = t, section = "" }, t.name) end
@@ -621,10 +757,9 @@ function UI:AddSearch()
 		S.hits = find(query)
 		picks:Set(S.hits)
 	end
-	S.input = self:_field(self.panel, { placeholder = "Search", callback = run, enter = function()
+	S.input = self:_field(self.panel, { placeholder = "Search everything", callback = run, enter = function()
 		if self.current == tab and S.hits and S.hits[1] then task.spawn(self.Goto, self, S.hits[1].value) end
-	end }, UDim2.new(1, -194, 0, 10), UDim2.fromOffset(180, 32), "X", 28)
-	self.heading.Size = UDim2.new(1, -218, 0, 26)
+	end }, UDim2.new(1, -(PAD + 46 + 230), 0, 27), UDim2.fromOffset(230, 36), "X", 28)
 	self.search = S
 end
 
@@ -634,78 +769,195 @@ function UI:Goto(e)
 	if not e.obj then return end
 	local page = e.tab.page
 	page.CanvasPosition = Vector2.zero
-	for _ = 1, 3 do
-		task.wait(0.03)
+	for _ = 1, 4 do
+		task.wait(0.04)
 		wake()
 		local gap = e.obj.AbsolutePosition.Y - page.AbsolutePosition.Y - page.AbsoluteSize.Y * 0.3
 		page.CanvasPosition = Vector2.new(0, math.max(page.CanvasPosition.Y + gap, 0))
 	end
-	local glow = make("Frame", { BackgroundColor3 = COLOR.accent, BackgroundTransparency = 0.55, Size = UDim2.fromScale(1, 1), ZIndex = 8, Parent = e.obj }, { corner(6) })
+	local glow = make("Frame", { BackgroundColor3 = e.tab.color, BackgroundTransparency = 0.4, Size = UDim2.fromScale(1, 1), ZIndex = 8, Parent = e.obj }, { corner(8) })
 	tween(glow, 1.6, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad)
 	task.wait(1.7)
 	wake()
 	glow:Destroy()
 end
 
-function Tab:Section(title)
+-- Puts the sections of a page in two columns. A wide one, or one that stands alone, takes the full width.
+function UI:_arrange(tab)
+	local scale = self.windowScale.Scale
+	local left, right = 0, 0
+	local function put(sec, x, y, width)
+		if sec.width ~= width then
+			sec.width = width
+			sec.holder.Size = UDim2.fromOffset(width, 0)
+			for _, fit in sec.fits do fit(width) end
+		end
+		if sec.x ~= x or math.abs((sec.y or -9) - y) > 1.5 then
+			sec.x, sec.y = x, y
+			sec.holder.Position = UDim2.fromOffset(PAD + x, math.round(y))
+		end
+		return y + sec.holder.AbsoluteSize.Y / scale + sec.gap
+	end
+	local list = tab.sections
+	for i, sec in list do
+		local before, after = list[i - 1], list[i + 1]
+		if sec.wide or (not before or before.wide) and (not after or after.wide) then
+			left = put(sec, 0, math.max(left, right), INNER)
+			right = left
+		elseif left <= right + 2 then
+			left = put(sec, 0, left, HALF)
+		else
+			right = put(sec, HALF + GAP, right, HALF)
+		end
+	end
+	local all = math.max(left, right)
+	if math.abs((tab.height or 0) - all) > 1.5 then
+		tab.height = all
+		tab.page.CanvasSize = UDim2.fromOffset(0, all)
+	end
+end
+
+function Tab:_holder(name, wide)
 	self.count += 1
-	local holder = make("Frame", { Name = title, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = self.count, Parent = self.page },
+	local holder = make("Frame", { Name = name, BackgroundTransparency = 1, Position = UDim2.fromOffset(PAD, 0), Size = UDim2.fromOffset(INNER, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = self.count, Parent = self.page },
 		{ make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }) })
-	local head = text({ Text = title, FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Parent = holder })
-	local card = make("Frame", { Name = "Card", BackgroundColor3 = COLOR.card, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = holder },
-		{ corner(8), make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
-	if not self.hidden then table.insert(self.ui.index, { name = title:match("^[^,]+"), desc = title, obj = head, tab = self, section = "" }) end
-	return setmetatable({ ui = self.ui, card = card, head = head, rows = 0, tab = self, title = title }, Section)
+	local sec = { ui = self.ui, tab = self, holder = holder, wide = wide, fits = {}, rows = 0, gap = 18 }
+	table.insert(self.sections, sec)
+	return holder, sec
+end
+
+function Tab:Section(title)
+	local holder, sec = self:_holder(title)
+	sec.title = title
+	sec.head = text({ Text = title, FontFace = FONT.bold, TextSize = 17, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 1, Parent = holder })
+	sec.card = make("Frame", { Name = "Card", BackgroundColor3 = COLOR.card, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = holder },
+		{ corner(12), edge(), make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
+	if not self.hidden then table.insert(self.ui.index, { name = title:match("^[^,]+"), desc = title, obj = sec.head, tab = self, section = "" }) end
+	return setmetatable(sec, Section)
+end
+
+-- Removes every section but one, with everything the menu remembers about them.
+function Tab:Clear(keep)
+	local ui = self.ui
+	for _, h in self.page:GetChildren() do
+		if not h:IsA("Frame") or keep and h == keep.holder then continue end
+		for _, list in { ui.targets, ui.index } do
+			for i = #list, 1, -1 do
+				local o = list[i].obj
+				if typeof(o) == "Instance" and o:IsDescendantOf(h) then table.remove(list, i) end
+			end
+		end
+		h:Destroy()
+	end
+	self.sections = { keep }
+end
+
+-- Water scene for the first page. The bobber dips while the script works.
+function Tab:Hero()
+	local ui, holder = self.ui, self:_holder("Hero", true)
+	local box = make("Frame", { Name = "Water", BackgroundColor3 = Color3.new(1, 1, 1), Size = UDim2.new(1, 0, 0, 156), ClipsDescendants = true, Parent = holder }, { corner(14), fade(Color3.fromRGB(30, 58, 138), Color3.fromRGB(255, 142, 110), 62) })
+	make("Frame", { BackgroundColor3 = Color3.fromRGB(255, 226, 160), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -96, 0, 66), Size = UDim2.fromOffset(74, 74), Parent = box }, { corner(37) })
+	local layers, shades = {}, { Color3.fromRGB(34, 158, 178), Color3.fromRGB(22, 116, 154), Color3.fromRGB(14, 78, 124) }
+	for n, shade in shades do
+		local layer = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 160, 0, 80), ZIndex = n * 2, Parent = box })
+		for i = 0, 15 do
+			make("Frame", { BackgroundColor3 = shade, Position = UDim2.fromOffset(i * 62 - 80, 0), Size = UDim2.fromOffset(84, 84), ZIndex = n * 2, Parent = layer },
+				{ corner(42), edge(shade:Lerp(COLOR.foam, 0.3), 0.35) })
+		end
+		layers[n] = { frame = layer, y = 72 + n * 23, speed = 9 + n * 6 }
+	end
+	local bob = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(40, 40), ZIndex = 3, Parent = box })
+	make("Frame", { BackgroundColor3 = COLOR.foam, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, 3), Size = UDim2.fromOffset(4, 16), Parent = bob }, { corner(2) })
+	ui.float(40, bob).Position = UDim2.fromScale(0.5, 0.5)
+	local title = text({ Text = "", FontFace = FONT.bold, TextSize = 36, Position = UDim2.fromOffset(24, 20), Size = UDim2.new(1, -260, 0, 40), ZIndex = 9, Parent = box })
+	local line = text({ Text = "", FontFace = FONT.medium, TextSize = 17, Position = UDim2.fromOffset(24, 60), Size = UDim2.new(1, -230, 0, 22), ZIndex = 9, Parent = box })
+	ui:_alive(self, function(t)
+		for i, l in layers do l.frame.Position = UDim2.fromOffset((t * l.speed * (i == 2 and -1 or 1)) % 62 - 40, l.y + math.sin(t * 1.1 + i * 1.7) * 4) end
+		bob.Position = UDim2.new(1, -212, 0, 88 + (ui.busy and math.sin(t * 7) * 8 or math.sin(t * 1.4) * 3))
+		bob.Rotation = math.sin(t * (ui.busy and 5 or 1.2)) * (ui.busy and 14 or 6)
+	end)
+	return { box = box, Set = function(_, a, b)
+		if title.Text ~= a then title.Text = a end
+		if line.Text ~= b then line.Text = b end
+	end }
+end
+
+function Tab:Stats(names)
+	local holder = self:_holder("Stats", true)
+	local strip, n, boxes = make("Frame", { Name = "Strip", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 68), Parent = holder }), #names, {}
+	for i, name in names do
+		local box = make("Frame", { Name = name, BackgroundColor3 = COLOR.card, Position = UDim2.new((i - 1) / n, (i - 1) * 10 / n, 0, 0), Size = UDim2.new(1 / n, -10 * (n - 1) / n, 1, 0), Parent = strip }, { corner(12), edge() })
+		boxes[i] = text({ Text = "", FontFace = FONT.bold, TextSize = 24, TextColor3 = self.color, Position = UDim2.fromOffset(14, 9), Size = UDim2.new(1, -24, 0, 28), Parent = box })
+		text({ Text = name, TextSize = 15, TextColor3 = COLOR.sub, Position = UDim2.fromOffset(14, 38), Size = UDim2.new(1, -24, 0, 19), Parent = box })
+	end
+	return { Set = function(_, list)
+		for i, b in boxes do if b.Text ~= list[i] then b.Text = list[i] end end
+	end }
 end
 
 ---------------------------------------------------------------- controls
 
-function Section:_row(opt, height, reserve)
+function Section:_wide() self.wide = true end
+-- fn(t) runs every frame while the page is open.
+function UI:_alive(tab, fn)
+	self.live[tab] = self.live[tab] or {}
+	table.insert(self.live[tab], fn)
+end
+
+-- One line of a card. side = room kept free on the right, tail = height under the text for a bar.
+-- The height follows the width, because a description wraps to two lines in a narrow column.
+function Section:_row(opt, side, tail)
 	self.rows += 1
-	local row = make("Frame", { Name = opt.name or "Row", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height), LayoutOrder = self.rows, Parent = self.card })
+	tail = tail or 0
+	-- With a bar under the text, only the name shares its line with something.
+	local room = tail > 0 and 0 or side
+	local row = make("Frame", { Name = opt.name or "Row", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, tail), LayoutOrder = self.rows, Parent = self.card })
 	if self.rows > 1 then
-		make("Frame", { BackgroundColor3 = COLOR.line, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 1), Parent = row })
+		make("Frame", { BackgroundColor3 = COLOR.line, Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -32, 0, 1), Parent = row })
 	end
-	if opt.name then
-		table.insert(self.ui.index, { name = opt.name, desc = opt.desc, obj = row, tab = self.tab, section = self.title })
-		local top = opt.desc and 10 or math.floor((height - 20) / 2)
-		text({ Text = opt.name, FontFace = FONT.medium, Position = UDim2.fromOffset(14, top), Size = UDim2.new(1, -(reserve + 28), 0, 20), Parent = row })
-		if opt.desc then
-			text({ Text = opt.desc, TextColor3 = COLOR.sub, TextSize = 14, Position = UDim2.fromOffset(14, 30), Size = UDim2.new(1, -(reserve + 28), 0, 18), Parent = row })
-		end
+	if not opt.name then return row end
+	table.insert(self.ui.index, { name = opt.name, desc = opt.desc, obj = row, tab = self.tab, section = self.title })
+	local name = text({ Text = opt.name, FontFace = FONT.medium, TextSize = 17, Position = UDim2.fromOffset(16, 12), Size = UDim2.new(1, -(side + 32), 0, 21), Parent = row })
+	local note = opt.desc and text({ Text = opt.desc, TextColor3 = COLOR.sub, TextSize = 15, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, Position = UDim2.fromOffset(16, 34), Size = UDim2.new(1, -(room + 32), 0, 18), Parent = row })
+	local function fit(width)
+		local lines = note and (long(opt.desc, 15) > width - room - 38 and 2 or 1) or 0
+		if note then note.Size = UDim2.new(1, -(room + 32), 0, lines * 18) end
+		row.Size = UDim2.new(1, 0, 0, 45 + (note and lines * 18 + 1 or 0) + tail)
 	end
-	return row
+	fit(INNER)
+	table.insert(self.fits, fit)
+	return row, name
 end
 
 function Section:Toggle(opt)
-	local row = self:_row(opt, opt.desc and 58 or 44, 48)
-	local pill = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(40, 22), Parent = row }, { corner(11) })
-	local knob = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = COLOR.foam, Parent = pill }, { corner(8) })
+	local row = self:_row(opt, 56)
+	local pill = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(46, 26), Parent = row }, { corner(13) })
+	local knob = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = COLOR.foam, Parent = pill }, { corner(10) })
 	local obj = { value = opt.value and true or false }
 	local function draw(t)
-		tween(pill, t, { BackgroundColor3 = obj.value and COLOR.accent or COLOR.raised })
-		tween(knob, t, { Position = UDim2.new(0, obj.value and 21 or 3, 0.5, 0) })
+		tween(pill, t, { BackgroundColor3 = obj.value and self.tab.color or COLOR.raised })
+		tween(knob, t, { Position = UDim2.new(0, obj.value and 23 or 3, 0.5, 0) }, Enum.EasingStyle.Back)
 	end
 	function obj:Set(v)
 		if obj.value == v then return end
 		obj.value = v
-		draw(0.16)
+		draw(0.2)
 		opt.callback(v)
 	end
-	local hit = make("TextButton", { Name = "Hit", Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = row })
-	self.ui:_target(hit, function() obj:Set(not obj.value) end)
+	local hit = make("TextButton", { Name = "Hit", Text = "", BackgroundColor3 = COLOR.foam, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = row }, { corner(12) })
+	self.ui:_target(hit, function() obj:Set(not obj.value) end).hover = function(on) tween(hit, 0.12, { BackgroundTransparency = on and 0.95 or 1 }) end
 	obj.hit = hit
 	draw(0)
 	return obj
 end
 
 function Section:Slider(opt)
-	local row = self:_row(opt, opt.desc and 84 or 66, 80)
-	local value = text({ FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 10), Size = UDim2.fromOffset(80, 20), Parent = row })
-	local hit = make("TextButton", { Name = "Hit", Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, -6), Size = UDim2.new(1, -28, 0, 24), Parent = row })
-	local track = make("Frame", { BackgroundColor3 = COLOR.raised, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 6), Parent = hit }, { corner(3) })
-	local fill = make("Frame", { BackgroundColor3 = COLOR.accent, Size = UDim2.fromScale(0, 1), Parent = track }, { corner(3) })
-	local knob = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = COLOR.foam, Parent = track }, { corner(8) })
+	local row = self:_row(opt, 90, 30)
+	local value = text({ FontFace = FONT.bold, TextSize = 17, TextColor3 = self.tab.color, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 12), Size = UDim2.fromOffset(100, 21), Parent = row })
+	local hit = make("TextButton", { Name = "Hit", Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 16, 1, -8), Size = UDim2.new(1, -32, 0, 26), Parent = row })
+	local track = make("Frame", { BackgroundColor3 = COLOR.raised, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 8), Parent = hit }, { corner(4) })
+	local fill = make("Frame", { BackgroundColor3 = self.tab.color, Size = UDim2.fromScale(0, 1), Parent = track }, { corner(4) })
+	local knob = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = COLOR.foam, Parent = track }, { corner(10) })
 	local obj = {}
 	local function draw(t)
 		local a = (obj.value - opt.min) / (opt.max - opt.min)
@@ -726,7 +978,7 @@ function Section:Slider(opt)
 	local function at(x)
 		obj:Set(opt.min + (x - track.AbsolutePosition.X) / track.AbsoluteSize.X * (opt.max - opt.min))
 	end
-	self.ui:_target(hit, at, at, 8)
+	self.ui:_target(hit, at, at, 4).hover = function(on) tween(knob, 0.12, { Size = UDim2.fromOffset(on and 24 or 20, on and 24 or 20) }) end
 	obj.hit = track
 	obj.value = snap(opt.value)
 	draw(0)
@@ -734,28 +986,28 @@ function Section:Slider(opt)
 end
 
 function Section:Choice(opt)
-	local width = #opt.options * 68
-	local row = self:_row(opt, opt.desc and 58 or 48, width)
-	local box = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(width, 30), BackgroundColor3 = COLOR.panel, Parent = row }, { corner(8) })
+	local row = self:_row(opt, 0, 46)
+	local n = #opt.options
+	local box = make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, -12), Size = UDim2.new(1, -28, 0, 36), BackgroundColor3 = COLOR.base, Parent = row }, { corner(10) })
+	-- The colored bar slides to the option you pick.
+	local bar = make("Frame", { BackgroundColor3 = self.tab.color, Size = UDim2.new(1 / n, -6, 1, -6), Parent = box }, { corner(8) })
 	local obj, items = { value = opt.value, hits = {} }, {}
 	local function draw(t)
+		bar.Visible = items[obj.value] ~= nil
 		for name, b in items do
-			local on = name == obj.value
-			tween(b, t, { BackgroundTransparency = on and 0 or 1, TextColor3 = on and COLOR.text or COLOR.sub })
+			tween(b.hit, t, { TextColor3 = name == obj.value and COLOR.ink or COLOR.sub })
+			if name == obj.value then tween(bar, t, { Position = UDim2.new((b.at - 1) / n, 3, 0, 3) }) end
 		end
 	end
 	function obj:Set(v)
 		if obj.value == v then return end
 		obj.value = v
-		draw(0.15)
+		draw(0.2)
 		opt.callback(v)
 	end
 	for i, name in opt.options do
-		local b = make("TextButton", {
-			Text = name, FontFace = FONT.medium, TextSize = 14, TextColor3 = COLOR.sub, BackgroundColor3 = COLOR.raised, BackgroundTransparency = 1,
-			Position = UDim2.fromOffset((i - 1) * 68 + 3, 3), Size = UDim2.fromOffset(62, 24), Parent = box,
-		}, { corner(6) })
-		items[name] = b
+		local b = make("TextButton", { Text = name, FontFace = FONT.medium, TextSize = 15, TextColor3 = COLOR.sub, BackgroundTransparency = 1, Position = UDim2.fromScale((i - 1) / n, 0), Size = UDim2.fromScale(1 / n, 1), ZIndex = 2, Parent = box })
+		items[name] = { hit = b, at = i }
 		obj.hits[name] = b
 		self.ui:_target(b, function() obj:Set(name) end, nil, 3)
 	end
@@ -764,33 +1016,85 @@ function Section:Choice(opt)
 end
 
 function Section:_button(row, label, width)
-	local b = make("TextButton", {
-		Text = label, FontFace = FONT.medium, TextSize = 15, TextColor3 = COLOR.text, BackgroundColor3 = COLOR.raised,
-		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(width, 30), Parent = row,
-	}, { corner(8) })
-	self.ui:_on(b.MouseEnter, function() tween(b, 0.12, { BackgroundColor3 = COLOR.raised:Lerp(COLOR.text, 0.12) }) end)
-	self.ui:_on(b.MouseLeave, function() tween(b, 0.12, { BackgroundColor3 = COLOR.raised }) end)
-	return b
+	return make("TextButton", {
+		Text = label, FontFace = FONT.bold, TextSize = 15, TextColor3 = COLOR.text, BackgroundColor3 = COLOR.raised, TextTruncate = Enum.TextTruncate.AtEnd,
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(width, 34), Parent = row,
+	}, { corner(10) })
+end
+
+-- Lights up under the mouse and flashes on a click.
+function Section:_press(b, fn, rest)
+	local color = self.tab.color
+	rest = rest or COLOR.raised
+	local function show(on, t) tween(b, t, { BackgroundColor3 = on and rest:Lerp(color, 0.45) or rest }) end
+	local t = self.ui:_target(b, function()
+		b.BackgroundColor3 = color
+		show(true, 0.35)
+		fn()
+	end, nil, 3)
+	t.hover = function(on) show(on, 0.12) end
+	return t
 end
 
 function Section:Button(opt)
-	local row = self:_row(opt, opt.desc and 58 or 48, 110)
+	local row = self:_row(opt, 112)
 	local b = self:_button(row, opt.text or "Run", 104)
-	self.ui:_target(b, function() opt.callback() end, nil, 4)
+	self:_press(b, function() opt.callback() end)
 	return { hit = b, Set = function(_, v) b.Text = v end }
 end
 
 -- Small button on the right of the section title. Set(false) hides it.
 function Section:Action(opt)
-	local b = self:_button(self.head, opt.text, 84)
-	b.Position, b.Size = UDim2.new(1, 0, 0.5, 0), UDim2.fromOffset(84, 24)
+	local b = self:_button(self.head, opt.text, 96)
+	b.Position, b.Size = UDim2.new(1, 0, 0.5, 0), UDim2.fromOffset(96, 26)
 	b.Visible = false
-	self.ui:_target(b, function() opt.callback() end, nil, 4).shown = function() return b.Visible end
+	self:_press(b, function() opt.callback() end).shown = function() return b.Visible end
 	return { hit = b, Set = function(_, on) if b.Visible ~= on then b.Visible = on end end }
 end
 
+-- Big switches and actions, four in a row. A switch follows a control that lives on another page.
+function Section:Tiles(items)
+	self:_wide()
+	self.card.BackgroundTransparency = 1
+	self.card:FindFirstChildOfClass("UIStroke").Enabled = false
+	local color, obj = self.tab.color, { hits = {} }
+	local height = items[1].control and 84 or 56
+	local grid = make("Frame", { Name = "Tiles", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, math.ceil(#items / 4) * (height + 10) - 10), Parent = self.card })
+	for i, item in items do
+		local tile = make("TextButton", { Name = item.name, Text = "", BackgroundColor3 = COLOR.card, Position = UDim2.fromOffset((i - 1) % 4 * (INNER + 10) / 4, (i - 1) // 4 * (height + 10)), Size = UDim2.fromOffset((INNER - 30) / 4, height), Parent = grid },
+			{ corner(12), edge() })
+		obj.hits[item.name] = tile
+		if not item.control then
+			icon(item.icon, 24, color, UDim2.new(0, 28, 0.5, 0), tile)
+			local label = text({ Text = item.name, FontFace = FONT.medium, TextSize = 17, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -56, 1, 0), Parent = tile })
+			self:_press(tile, function() item.callback() end, COLOR.card)
+			if item.label then
+				self.ui:_alive(self.tab, function()
+					local s = item.label()
+					if label.Text ~= s then label.Text = s end
+				end)
+			end
+			continue
+		end
+		local mark = icon(item.icon, 28, color, UDim2.fromOffset(28, 27), tile)
+		local state = text({ Text = "", FontFace = FONT.bold, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 17), Size = UDim2.fromOffset(60, 20), Parent = tile })
+		local label = text({ Text = item.name, FontFace = FONT.bold, TextSize = 17, Position = UDim2.fromOffset(14, 51), Size = UDim2.new(1, -24, 0, 22), Parent = tile })
+		local shown, over
+		local function draw()
+			local on = item.control.value
+			shown = on
+			state.Text = on and "On" or "Off"
+			tween(tile, 0.18, { BackgroundColor3 = on and color or over and COLOR.raised or COLOR.card })
+			for o, c in { [mark] = on and COLOR.ink or color, [label] = on and COLOR.ink or COLOR.text, [state] = on and COLOR.ink or COLOR.sub } do tween(o, 0.18, { TextColor3 = c }) end
+		end
+		self.ui:_target(tile, function() item.control:Set(not item.control.value) end).hover = function(on) over = on draw() end
+		self.ui:_alive(self.tab, function() if shown ~= item.control.value then draw() end end)
+	end
+	return obj
+end
+
 function Section:Keybind(opt)
-	local row = self:_row(opt, opt.desc and 58 or 48, 130)
+	local row = self:_row(opt, 130)
 	local b = self:_button(row, pretty(opt.value), 124)
 	local obj = { value = opt.value, hit = b }
 	function obj:Set(v)
@@ -817,14 +1121,22 @@ function Section:Keybind(opt)
 end
 
 function Section:Info(opt)
-	local row = self:_row(opt, 40, 150)
-	local v = text({ Text = tostring(opt.value or ""), FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(150, 20), Parent = row })
-	return { Set = function(_, s) if v.Text ~= s then v.Text = s end end }
+	local row, name = self:_row({ name = opt.name }, 190)
+	local v = text({ Text = "", FontFace = FONT.bold, TextColor3 = self.tab.color, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(190, 20), Parent = row })
+	local obj = {}
+	function obj:Set(s)
+		if v.Text == s then return end
+		v.Text = s
+		local room = math.clamp(long(s, 16) * 1.2 + 8, 40, 230)
+		v.Size, name.Size = UDim2.fromOffset(room, 20), UDim2.new(1, -(room + 40), 0, 21)
+	end
+	obj:Set(tostring(opt.value or ""))
+	return obj
 end
 
 -- Text box. callback(text) runs on every change.
 function Section:Input(opt)
-	return self.ui:_field(self:_row({}, 54, 0), opt, UDim2.fromOffset(12, 9), UDim2.new(1, -24, 0, 36), "Clear", 64)
+	return self.ui:_field(self:_row({}, 0, 60), opt, UDim2.fromOffset(14, 10), UDim2.new(1, -28, 0, 40), "Clear", 64)
 end
 
 function UI:_field(parent, opt, position, size, wipe, side)
@@ -842,7 +1154,7 @@ function UI:_field(parent, opt, position, size, wipe, side)
 	local obj, quiet = { hit = field, box = box, clear = clear }, nil
 	self:_on(box.Focused, function()
 		self.typing = box
-		tween(stroke, 0.12, { Color = COLOR.accent })
+		tween(stroke, 0.12, { Color = self.current and self.current.color or COLOR.accent })
 	end)
 	self:_on(box.FocusLost, function(enter)
 		if self.typing == box then self.typing = nil end
@@ -893,13 +1205,17 @@ end
 
 -- Picture with a title, two lines and a value on the right.
 function Section:Card(opt)
-	local row = self:_row({}, 84, 0)
-	local pic = make("ImageLabel", { BackgroundColor3 = COLOR.base, Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(60, 60), ScaleType = Enum.ScaleType.Fit, Parent = row }, { corner(8) })
-	local title = text({ FontFace = FONT.bold, TextSize = 18, Text = "", Position = UDim2.fromOffset(86, 11), Size = UDim2.new(1, -210, 0, 22), Parent = row })
-	local right = text({ FontFace = FONT.bold, TextSize = 15, Text = "", TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 11), Size = UDim2.fromOffset(110, 22), Parent = row })
-	local line1 = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, Position = UDim2.fromOffset(86, 34), Size = UDim2.new(1, -100, 0, 18), Parent = row })
-	local line2 = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, Position = UDim2.fromOffset(86, 53), Size = UDim2.new(1, -100, 0, 18), Parent = row })
-	if opt.callback then self.ui:_target(row, function() opt.callback() end) end
+	self:_wide()
+	local row = self:_row({}, 0, 100)
+	local hit = make("Frame", { BackgroundColor3 = COLOR.foam, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = row }, { corner(12) })
+	local pic = make("ImageLabel", { BackgroundColor3 = COLOR.base, Position = UDim2.fromOffset(14, 13), Size = UDim2.fromOffset(74, 74), ScaleType = Enum.ScaleType.Fit, Parent = row }, { corner(12) })
+	local title = text({ FontFace = FONT.bold, TextSize = 21, Text = "", Position = UDim2.fromOffset(104, 14), Size = UDim2.new(1, -300, 0, 26), Parent = row })
+	local right = text({ FontFace = FONT.bold, TextSize = 17, Text = "", TextColor3 = self.tab.color, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 14), Size = UDim2.fromOffset(180, 26), Parent = row })
+	local line1 = text({ Text = "", TextColor3 = COLOR.sub, Position = UDim2.fromOffset(104, 41), Size = UDim2.new(1, -120, 0, 20), Parent = row })
+	local line2 = text({ Text = "", TextColor3 = COLOR.sub, Position = UDim2.fromOffset(104, 63), Size = UDim2.new(1, -120, 0, 20), Parent = row })
+	if opt.callback then
+		self.ui:_target(row, function() opt.callback() end).hover = function(on) tween(hit, 0.12, { BackgroundTransparency = on and 0.95 or 1 }) end
+	end
 	return { hit = row, Set = function(_, v)
 		local function put(o, p, x) if o[p] ~= x then o[p] = x end end
 		put(pic, "Image", v.image or "") put(title, "Text", v.title or "") put(title, "TextColor3", v.color or COLOR.text)
@@ -907,33 +1223,56 @@ function Section:Card(opt)
 	end }
 end
 
--- Clickable rows. Set takes { { value, left, right, color, on } }.
+-- Clickable rows, two beside each other. Set takes { { value, left, right, color, on } }.
 function Section:Picks(opt)
-	local obj, rows = { rows = {} }, {}
+	self:_wide()
+	local obj, rows, color = { rows = {} }, {}, self.tab.color
+	local one = opt.max == 1
+	local holder = self:_row({}, 0, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	local grid = make("Frame", { Name = "Grid", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = holder }, {
+		make("UIPadding", { PaddingTop = UDim.new(0, 7), PaddingBottom = UDim.new(0, 7), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }),
+		make("UIGridLayout", { CellSize = UDim2.new(one and 1 or 0.5, one and 0 or -3, 0, 38), CellPadding = UDim2.fromOffset(6, 2), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
 	for i = 1, opt.max do
-		local row = self:_row({}, 36, 0)
+		local row = make("Frame", { Name = "Row", BackgroundColor3 = COLOR.raised, BackgroundTransparency = 1, LayoutOrder = i, Parent = grid }, { corner(9) })
 		local r = {
 			frame = row,
-			dot = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(8, 8), Parent = row }, { corner(4) }),
-			left = text({ TextSize = 15, Text = "", Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -196, 1, 0), Parent = row }),
-			right = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.fromOffset(150, 36), Parent = row }),
+			dot = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 11, 0.5, 0), Size = UDim2.fromOffset(10, 10), Parent = row }, { corner(5) }),
+			left = text({ Text = "", FontFace = FONT.medium, Parent = row }),
+			right = text({ TextSize = 15, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -11, 0, 0), Parent = row }),
 		}
 		rows[i], obj.rows[i] = r, r
 		if not self.tab.hidden then table.insert(self.ui.index, { pick = r, obj = row, tab = self.tab, section = self.title }) end
-		self.ui:_target(row, function() if r.value then opt.callback(r.value) end end).shown = function() return row.Visible end
+		local t = self.ui:_target(row, function()
+			if not r.value then return end
+			row.BackgroundTransparency = 0
+			tween(row, 0.4, { BackgroundTransparency = 0.5 })
+			opt.callback(r.value)
+		end)
+		t.shown = function() return row.Visible and r.value ~= nil end
+		t.hover = function(on) tween(row, 0.12, { BackgroundTransparency = on and 0.5 or 1 }) end
 	end
 	function obj:Set(list)
 		for i, r in rows do
 			local d = list[i]
 			r.value = d and d.value
 			local first = i == 1 and not d
-			r.frame.Visible = d ~= nil or first
+			local show = d ~= nil or first
+			if r.frame.Visible ~= show then r.frame.Visible = show end
+			if not show and r.was == false then continue end
+			r.was = show
 			r.dot.Visible = d ~= nil
-			r.left.Position = UDim2.fromOffset(d and 32 or 14, 0)
 			local left, right = d and d.left or first and opt.empty or "", d and d.right or ""
 			if r.left.Text ~= left then r.left.Text = left end
-			if r.right.Text ~= right then r.right.Text = right end
-			r.left.TextColor3 = first and COLOR.sub or d and d.on and COLOR.accent or COLOR.text
+			if r.right.Text ~= right or not r.room then
+				r.right.Text = right
+				r.room = right == "" and 0 or math.min(long(right, 15) * 1.16 + 10, one and 400 or 190)
+				r.right.Size = UDim2.new(0, r.room, 1, 0)
+			end
+			local from = d and 32 or 11
+			r.left.Position, r.left.Size = UDim2.fromOffset(from, 0), UDim2.new(1, -(from + r.room + 14), 1, 0)
+			r.left.TextColor3 = first and COLOR.sub or d and d.on and color or COLOR.text
 			if d then r.dot.BackgroundColor3 = d.color or COLOR.sub end
 		end
 	end
@@ -944,12 +1283,12 @@ end
 function Section:List(opt)
 	local rows, data = {}, {}
 	for i = 1, opt.max do
-		local row = self:_row({}, 36, 0)
+		local row = self:_row({}, 0, 40)
 		row.Visible = i == 1
 		rows[i] = {
 			frame = row,
-			left = text({ TextSize = 15, Text = i == 1 and opt.empty or "", TextColor3 = i == 1 and COLOR.sub or COLOR.text, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -168, 1, 0), Parent = row }),
-			right = text({ TextSize = 14, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.fromOffset(140, 36), Parent = row }),
+			left = text({ FontFace = FONT.medium, Text = i == 1 and opt.empty or "", TextColor3 = i == 1 and COLOR.sub or COLOR.text, Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, i == 1 and -32 or -150, 1, 0), Parent = row }),
+			right = text({ TextSize = 15, Text = "", TextColor3 = COLOR.sub, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 0), Size = UDim2.new(0, 120, 1, 0), Parent = row }),
 		}
 	end
 	return { Push = function(_, left, right)
@@ -958,20 +1297,21 @@ function Section:List(opt)
 		for i, d in data do
 			rows[i].frame.Visible = true
 			rows[i].left.Text, rows[i].right.Text = d[1], d[2]
-			rows[i].left.TextColor3 = COLOR.text
+			rows[i].left.TextColor3, rows[i].left.Size = COLOR.text, UDim2.new(1, -150, 1, 0)
 		end
 	end }
 end
 
 -- Wrapped lines of text. Set takes a list of strings.
 function Section:Notes(opt)
+	self:_wide()
 	local rows = {}
 	for i = 1, opt.max do
 		self.rows += 1
 		local row = make("Frame", { Name = "Note", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = self.rows, Visible = false, Parent = self.card },
-			{ make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }) })
-		make("Frame", { BackgroundColor3 = COLOR.accent, AnchorPoint = Vector2.new(0, 0), Position = UDim2.fromOffset(14, 6), Size = UDim2.fromOffset(6, 6), Parent = row }, { corner(3) })
-		local label = text({ TextSize = 15, Text = "", Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -46, 0, 0), TextYAlignment = Enum.TextYAlignment.Top, Parent = row })
+			{ make("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9) }) })
+		make("Frame", { BackgroundColor3 = self.tab.color, Position = UDim2.fromOffset(17, 5), Size = UDim2.fromOffset(8, 8), Parent = row }, { corner(4) })
+		local label = text({ TextSize = 17, Text = "", Position = UDim2.fromOffset(38, 0), Size = UDim2.new(1, -54, 0, 0), TextYAlignment = Enum.TextYAlignment.Top, Parent = row })
 		label.TextTruncate, label.TextWrapped, label.AutomaticSize = Enum.TextTruncate.None, true, Enum.AutomaticSize.Y
 		rows[i] = { frame = row, label = label }
 	end
@@ -986,23 +1326,25 @@ end
 
 -- Draws regions to scale from their world position. North (-Z) is up.
 function Section:Map(opt)
-	local WIDTH, EDGE = 432, 26
+	self:_wide()
+	local WIDTH, EDGE, TALL = INNER, 26, 440
 	local x0, x1, z0, z1 = math.huge, -math.huge, math.huge, -math.huge
 	for _, r in opt.regions do
 		x0, x1 = math.min(x0, r.x - r.w / 2), math.max(x1, r.x + r.w / 2)
 		z0, z1 = math.min(z0, r.z - r.d / 2), math.max(z1, r.z + r.d / 2)
 	end
-	local k = (WIDTH - EDGE * 2) / (x1 - x0)
+	local k = math.min((WIDTH - EDGE * 2) / (x1 - x0), (TALL - EDGE * 2) / (z1 - z0))
+	local ox = (WIDTH - (x1 - x0) * k) / 2
 	local height = math.ceil((z1 - z0) * k + EDGE * 2)
-	local function at(x, z) return EDGE + (x - x0) * k, EDGE + (z - z0) * k end
+	local function at(x, z) return ox + (x - x0) * k, EDGE + (z - z0) * k end
 
 	self.rows += 1
 	local sea = make("Frame", { Name = "Map", BackgroundColor3 = COLOR.sea, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, height), LayoutOrder = self.rows, Parent = self.card }, { corner(8) })
-	local obj, pins = { hits = {} }, {}
+	local obj = { hits = {} }
 	local world = make("Frame", { Name = "World", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = sea })
 	local sorted = table.clone(opt.regions)
 	table.sort(sorted, function(a, b) return a.w * a.d > b.w * b.d end) -- small islands go on top
-	for i, r in sorted do
+	for _, r in sorted do
 		local px, py = at(r.x, r.z)
 		local w, d = math.max(r.w * k * 0.8, 9), math.max(r.d * k * 0.8, 9)
 		local land = make("Frame", {
@@ -1010,21 +1352,26 @@ function Section:Map(opt)
 			BackgroundColor3 = COLOR.land, ZIndex = 2, Parent = world,
 		}, { make("UICorner", { CornerRadius = UDim.new(0.42, 0) }), make("UIStroke", { Color = COLOR.land, Transparency = 0.7, Thickness = 3 }) })
 		local label = r.label and text({
-			Text = r.label, TextSize = 13, FontFace = FONT.medium, TextXAlignment = Enum.TextXAlignment.Center, AnchorPoint = Vector2.new(0.5, r.above and 1 or 0),
-			Position = UDim2.fromOffset(px + (r.shift or 0), py + (d / 2 + 3) * (r.above and -1 or 1)), Size = UDim2.fromOffset(110, 14), ZIndex = 3, Parent = world,
+			Text = r.label, TextSize = 14, FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Center, AnchorPoint = Vector2.new(0.5, r.above and 1 or 0),
+			Position = UDim2.fromOffset(px + (r.shift or 0), py + (d / 2 + 3) * (r.above and -1 or 1)), Size = UDim2.fromOffset(130, 15), ZIndex = 3, Parent = world,
 		})
 		local hit = make("TextButton", {
 			Name = "Hit", Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(px, py),
 			Size = UDim2.fromOffset(math.max(w + 6, 20), math.max(d + 6, 20)), ZIndex = 5, Parent = world,
 		})
-		local pin = { region = r, land = land, label = label, hit = hit }
-		pins[i], obj.hits[r.name] = pin, hit
-		self.ui:_target(hit, function() opt.callback(r) end).shown = function() return not obj.view end
+		obj.hits[r.name] = hit
+		local spot = self.ui:_target(hit, function() opt.callback(r) end)
+		spot.shown = function() return not obj.view end
+		spot.hover = function(on)
+			tween(land, 0.12, { BackgroundColor3 = on and COLOR.foam or COLOR.land })
+			if label then tween(label, 0.12, { TextColor3 = on and self.tab.color or COLOR.text }) end
+			if on then obj.hover, obj.last = r, r elseif obj.hover == r then obj.hover = nil end
+		end
 		table.insert(self.ui.index, { name = r.name, desc = "teleport to this island", obj = land, tab = self.tab, section = self.title })
 	end
 
-	-- Zoomed view. The image is drawn at two thirds of its shown size and scaled up.
-	local IW, IH = 288, math.floor(height / 1.5)
+	-- Zoomed view. The image is drawn at half of its shown size and scaled up.
+	local IW, IH = 366, math.floor(366 * height / WIDTH)
 	local detail = make("ImageButton", { Name = "Detail", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false, Parent = sea }, { corner(8) })
 	local title = text({ TextSize = 18, FontFace = FONT.bold, Position = UDim2.fromOffset(14, 10), Size = UDim2.new(1, -28, 0, 20), ZIndex = 6, Parent = detail })
 	make("UIStroke", { Color = COLOR.base, Thickness = 1.5, Transparency = 0.3, Parent = title })
@@ -1114,7 +1461,7 @@ function Section:Map(opt)
 	end
 
 	local you = make("Frame", {
-		Name = "You", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = COLOR.accent, ZIndex = 4, Parent = sea,
+		Name = "You", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = COLOR.accent, ZIndex = 6, Parent = sea,
 	}, { corner(5), make("UIStroke", { Color = COLOR.foam, Thickness = 2 }) })
 	local flag = make("Frame", {
 		Name = "Mark", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = COLOR.foam, Visible = false, ZIndex = 5, Parent = sea,
@@ -1144,7 +1491,7 @@ function Section:Map(opt)
 		if obj.button.Text ~= label then obj.button.Text = label end
 	end
 
-	local row = self:_row({}, 48, 0)
+	local row = self:_row({}, 0, 52)
 	local note = text({ Text = "", TextColor3 = COLOR.sub, TextSize = 15, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -198, 1, 0), Parent = row })
 	obj.button = self:_button(row, "Zoom in", 160)
 	self.ui:_target(obj.button, function()
@@ -1154,25 +1501,6 @@ function Section:Map(opt)
 		end
 	end, nil, 4)
 	function obj:Note(s) if note.Text ~= s then note.Text = s end end
-
-	-- Polled like the clicks, because hover events get lost under Orchard too.
-	self.ui:_on(RunService.Heartbeat, function()
-		local over
-		if self.ui.window.Visible and sea:FindFirstAncestorWhichIsA("ScrollingFrame").Visible then
-			local t = self.ui:_hit(self.ui.mouseAt())
-			for _, p in pins do if t and t.obj == p.hit then over = p break end end
-		end
-		if obj.pin == over then return end
-		for _, p in { obj.pin or false, over or false } do
-			if p then
-				local on = p == over
-				tween(p.land, 0.12, { BackgroundColor3 = on and COLOR.accent or COLOR.land })
-				if p.label then tween(p.label, 0.12, { TextColor3 = on and COLOR.foam or COLOR.text }) end
-			end
-		end
-		obj.pin, obj.hover = over, over and over.region
-		obj.last = obj.hover or obj.last
-	end)
 	return obj
 end
 
@@ -1186,13 +1514,13 @@ end
 for _, class in { UI, Tab, Section } do
 	for name, fn in table.clone(class) do
 		if type(fn) == "function" and name:match("^%u") and name ~= "Covers" then
-			if class ~= Section then
+			if class == UI then
 				class[name] = waking(fn)
 			else
 				class[name] = function(...)
 					wake()
 					local obj = fn(...)
-					for k, f in table.clone(obj) do
+					for k, f in table.clone(obj or {}) do
 						if type(f) == "function" and type(k) == "string" and k:match("^%u") then obj[k] = waking(f) end
 					end
 					return obj
@@ -5130,8 +5458,30 @@ end
 
 ---------------------------------------------------------------- menu
 
-local ui = UI.new({ title = "Fisch Auto", key = cfg.key, size = cfg.size })
+-- The sidebar: caption, color, then page, icon, what it does and a short name for pages that hold another page.
+local ui = UI.new({ title = "Fisch Auto", key = cfg.key, size = cfg.size, groups = {
+	{ "", Color3.fromRGB(80, 214, 235),
+		{ "Home", "house", "Your switches and what the script does right now" } },
+	{ "Catch", Color3.fromRGB(255, 128, 98),
+		{ "Fishing", "fish", "Cast, shake, reel, speed and crab cages" },
+		{ "Fish finder", "crosshairs", "Find one fish, or harpoon the best ones" },
+		{ "Radar", "location-pin", "Fish zones and Aurora Totems" },
+		{ "Bestiary", "book-open", "What you still miss and where it swims" } },
+	{ "Travel", Color3.fromRGB(72, 220, 176),
+		{ "Map", "location-pin-map", "Click an island, a hidden place or a chest" },
+		{ "Events", "gift-box", "Fischmas steps, side quests and rushes", "Wish Ticket" },
+		{ "Quests", "flag", "Step by step guides", "All guides" } },
+	{ "You", Color3.fromRGB(255, 204, 92),
+		{ "Player", "person-running", "Move faster, stay alive, teleport to people" },
+		{ "Skins", "paint-brush", "Give your rod another look" },
+		{ "Appraise", "tag-sparkle", "Roll until you get the mutation you want" },
+		{ "Stats", "chart-line", "This session in numbers" } },
+	{ "Setup", Color3.fromRGB(196, 160, 255),
+		{ "Visuals", "sun", "Light, sky, water and fishing effects" },
+		{ "Settings", "gear", "Menu key, menu size and screen text" } },
+} })
 A.ui, A.controls = ui, {}
+A.home = ui:Tab("Home")
 notify = function(s) ui:Notify(s, 3) end
 
 -- Binds a control to a cfg key and saves on change.
@@ -5575,9 +5925,11 @@ function A.buildCages()
 	K.collectAll, K.placeAll = collectAll, placeAll
 
 	local box = fishing:Section("Crab cages")
-	place = box:Button({ name = "Place cages", desc = "Fills the water around you with your cages", text = "Place", callback = function() start("place", place, placeAll) end })
-	collect = box:Button({ name = "Collect cages", desc = "Claims every ready cage, wherever it is", text = "Collect", callback = function() start("collect", collect, collectAll) end })
+	place = box:Button({ name = "Place cages", desc = "Fills the water around you with your cages", text = "Place", callback = function() A.placeCages() end })
+	collect = box:Button({ name = "Collect cages", desc = "Claims every ready cage, wherever it is", text = "Collect", callback = function() A.collectCages() end })
 	A.controls.cagePlace, A.controls.cageCollect = place, collect
+	function A.placeCages() start("place", place, placeAll) end
+	function A.collectCages() start("collect", collect, collectAll) end
 	A.controls.cageAuto = box:Toggle({ name = "Auto collect", desc = "Claims cages as they fill, without moving you", value = cfg.cageAuto, callback = bind("cageAuto") })
 	A.controls.cageCount = box:Slider({ name = "Cages to place", desc = "Uses the cage in your hand, or your best one", min = 5, max = ALL, step = 5, value = cfg.cageCount,
 		format = function(v) return v >= ALL and "All" or tostring(v) end, callback = bind("cageCount") })
@@ -10069,8 +10421,7 @@ do
 			log("visuals menu:", tostring(why))
 			built = false
 			table.clear(C)
-			for _, h in tab.page:GetChildren() do if h:IsA("Frame") and h ~= top.card.Parent then h:Destroy() end end
-			for i = #ui.index, 1, -1 do if ui.index[i].tab == tab and not ui.index[i].obj:IsDescendantOf(tab.page) then table.remove(ui.index, i) end end
+			tab:Clear(top)
 			task.wait(0.2)
 			wake()
 		end
@@ -10241,7 +10592,9 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 	else
 		ui:SetStatus("Waiting for a cast", false)
 	end
-	if not ui.window.Visible or ui.current ~= stats then return end
+	if not ui.window.Visible then return end
+	if ui.current == A.home then A.drawHome() end
+	if ui.current ~= stats then return end
 	sCaught:Set(tostring(S.caught))
 	sPerfect:Set(string.format("%.0f%%", S.caught > 0 and S.perfect / S.caught * 100 or 0))
 	local hours = S.first and (os.clock() - S.first) / 3600 or 0
@@ -10288,6 +10641,44 @@ function A.unload()
 	syncSolids()
 	ui:Destroy()
 	log("unloaded")
+end
+
+-- The first page. Its switches are the same ones as on the other pages.
+do
+	local C, home = A.controls, A.home
+	local hero, strip = home:Hero(), home:Stats({ "Caught this session", "Perfect catches", "Fish per hour", "Inventory" })
+	A.controls.tiles = home:Section("Quick switches"):Tiles({
+		{ name = "Auto cast", icon = "fish", control = C.cast },
+		{ name = "Auto shake", icon = "lightning-bolt", control = C.shake },
+		{ name = "Auto reel", icon = "two-arrows-spin-clockwise", control = C.reel },
+		{ name = "Auto harpoon", icon = "crosshairs", control = C.hunt },
+		{ name = "Fast swim", icon = "person-swimming", control = C.swim },
+		{ name = "Fast glide", icon = "cloud", control = C.glide },
+		{ name = "Fish zones", icon = "location-pin", control = C.zones },
+		{ name = "Anti AFK", icon = "clock", control = C.antiAfk },
+	})
+	A.controls.actions = home:Section("Quick actions"):Tiles({
+		{ name = "Sell all", icon = "shopping-cart", callback = function() A.pressSell() end, label = function() return sellButton and sellButton.Text or "Sell all" end },
+		{ name = "Collect cages", icon = "shopping-basket-check", callback = function() A.collectCages() end },
+		{ name = "Place cages", icon = "shopping-basket", callback = function() A.placeCages() end },
+		{ name = "Boat here", icon = "flag", callback = function() task.spawn(A.boatHere) end },
+	})
+	local worth, at = 0, 0
+	function A.drawHome()
+		if os.clock() - at > 2 then
+			at = os.clock()
+			local ok, all = pcall(inventoryWorth)
+			worth = ok and all or worth
+		end
+		local st = workspace:FindFirstChild("PlayerStats")
+		for _, name in { player.Name, "T", player.Name, "Stats" } do st = st and st:FindFirstChild(name) end
+		local level, coins, fish = st and st:FindFirstChild("realLevel"), st and st:FindFirstChild("coins"), A.reel and A.reel.fish
+		hero:Set(ui.status.Text, fish and fish.Name and "On the line: " .. fish.Name
+			or level and coins and string.format("Level %s, %s C$", commas(level.Value), commas(coins.Value)) or "")
+		local hours = S.first and (os.clock() - S.first) / 3600 or 0
+		strip:Set({ commas(S.caught), string.format("%.0f%%", S.caught > 0 and S.perfect / S.caught * 100 or 0), hours > 0 and string.format("%.0f", S.caught / hours) or "0",
+			(worth >= 1e6 and string.format("%.2fM", worth / 1e6) or commas(worth)) .. " C$" })
+	end
 end
 
 ui:AddSearch()
