@@ -26,6 +26,17 @@ local function active() return V.alive and cfg.on and not V.hidden end
 local function log(...) table.insert(V.log, table.concat({ ... }, " ")) end
 local function on(signal, fn) table.insert(V.conns, signal:Connect(fn)) end
 
+-- Clears a copy that broke while it was starting. The full version at the end of this file takes its place.
+function V.unload()
+	V.alive = false
+	for _, c in V.conns do pcall(function() c:Disconnect() end) end
+	wake()
+	local okUi, ui = pcall(function() return gethui() end)
+	for _, home in { okUi and ui or game:GetService("CoreGui"), game.Players.LocalPlayer.PlayerGui, workspace } do
+		for _, d in home:GetChildren() do if d.Name:find("^FischVisuals") then pcall(d.Destroy, d) end end
+	end
+end
+
 ---------------------------------------------------------------- the real sky outside
 
 -- Your own clock moves the sun. With a city, Open-Meteo (free, no account) adds sunrise, sunset and the weather there.
@@ -612,8 +623,10 @@ local function build(class, props, kids)
 end
 -- The executor sometimes loses its rights for a moment, so a failed build gets a second try.
 local function make(class, props, kids)
-	local ok, o = pcall(build, class, props, kids)
-	if ok then return o end
+	for _ = 1, 4 do
+		local ok, o = pcall(build, class, props, kids)
+		if ok then return o end
+	end
 	return build(class, props, kids)
 end
 local function round(r) return make("UICorner", { CornerRadius = UDim.new(0, r) }) end
@@ -2084,4 +2097,5 @@ end)
 apply()
 refresh()
 V.draw()
+V.ready = true
 log("loaded")
