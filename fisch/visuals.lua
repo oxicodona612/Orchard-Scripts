@@ -4,7 +4,8 @@
 if game.PlaceId ~= 16732694052 then return warn("[visuals] this is not Fisch") end
 local function wake() setthreadidentity(2) setthreadidentity(8) end
 wake()
-if getgenv().FischVisuals then pcall(getgenv().FischVisuals.unload) end
+-- true = a new copy takes over, so the slowest switch stays as it is
+if getgenv().FischVisuals then pcall(getgenv().FischVisuals.unload, true) end
 
 local Lighting, RS = game:GetService("Lighting"), game:GetService("ReplicatedStorage")
 local UIS, RunService = game:GetService("UserInputService"), game:GetService("RunService")
@@ -261,7 +262,8 @@ end
 ---------------------------------------------------------------- engine switches
 
 -- Every value the game had is kept here and put back when a switch goes off.
-local kept = {}
+local kept = { materials = getgenv().FischVisualsKept }
+getgenv().FischVisualsKept = nil
 V.refresh = refresh
 local function read(obj, key)
 	local ok, v = pcall(function() return obj[key] end)
@@ -269,6 +271,9 @@ local function read(obj, key)
 	return pcall(gethiddenproperty, obj, key)
 end
 local function write(obj, key, value)
+	-- Some of these freeze the game for seconds, even when the value stays the same.
+	local had, was = read(obj, key)
+	if had and was == value then return true end
 	if not pcall(function() obj[key] = value end) then
 		local ok, e = pcall(sethiddenproperty, obj, key, value)
 		if not ok then log(key, tostring(e)) return false end
@@ -349,11 +354,11 @@ local function apply()
 		{ Lighting, "LightingStyle", Enum.LightingStyle.Realistic },
 		{ Lighting, "ShadowSoftness", 0.15 },
 	})
-	V.works.materials = engine("materials", a and cfg.materials, {
+	if not V.swap then V.works.materials = engine("materials", a and cfg.materials, {
 		{ Materials, "Use2022Materials", true },
 		-- Full detail models at every distance.
 		{ settings().Rendering, "MeshPartDetailLevel", Enum.MeshPartDetailLevel.Level04 },
-	})
+	}) end
 	if V.lens then V.lens.Enabled = a and cfg.lens end
 	V.works.photo = photo(a and cfg.photo)
 	V.works.water = engine("water", a and cfg.water, {
@@ -2125,9 +2130,11 @@ on(RunService.RenderStepped, function()
 	end
 end)
 
-function V.unload()
+function V.unload(swap)
 	if not V.alive then return end
 	wake()
+	V.swap = swap == true
+	if V.swap then getgenv().FischVisualsKept = kept.materials end
 	V.clean(false)
 	V.alive = false
 	for _, c in V.conns do pcall(function() c:Disconnect() end) end
