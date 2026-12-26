@@ -108,6 +108,7 @@ local cfg = {
 	appraiseFor = {},  -- mutations auto appraise stops at
 	appraiseMax = 25000, -- C$ one auto appraise run spends at most
 	zoom = true,     -- scroll out past the game's camera limit
+	visuals = false, -- the realistic visuals, downloaded from GitHub
 	log = true,
 	key = "Home",
 	size = "Normal",
@@ -215,6 +216,8 @@ local function make(class, props, children)
 	for k, v in props do
 		if k ~= "Parent" then o[k] = v end
 	end
+	-- The executor can lose its rights for a moment, so they are renewed for each piece.
+	wake()
 	for _, c in children or {} do c.Parent = o end
 	o.Parent = parent
 	return o
@@ -511,7 +514,7 @@ end
 function UI:Tab(name)
 	local tab = setmetatable({ ui = self, name = name, count = 0 }, Tab)
 	tab.button = make("TextButton", {
-		Name = name, Text = "", BackgroundColor3 = COLOR.card, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = #self.tabs, Parent = self.nav,
+		Name = name, Text = "", BackgroundColor3 = COLOR.card, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = #self.tabs, Parent = self.nav,
 	}, { corner(8) })
 	tab.label = text({ Text = name, FontFace = FONT.medium, TextColor3 = COLOR.sub, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -20, 1, 0), Parent = tab.button })
 	tab.page = make("ScrollingFrame", {
@@ -9952,6 +9955,199 @@ function A.buildPutAway()
 end
 A.buildPutAway()
 
+---------------------------------------------------------------- visuals
+
+-- The visuals are their own script. This tab downloads it from GitHub and shows its switches, so both stay up to date apart.
+do
+	local LINK = "https://raw.githubusercontent.com/oxicodona612/Orchard-Scripts/main/fisch/visuals.lua"
+	local tab = ui:Tab("Visuals")
+	A.visuals = { tab = tab, controls = {} }
+	local C = A.visuals.controls
+	local quiet, busy, mine, built = false, false, false, false
+	local typed = ""
+	local top = tab:Section("Realistic visuals")
+	local power
+	local state = top:Info({ name = "Status", value = "Off" })
+	local function running()
+		local v = getgenv().FischVisuals
+		return v and v.alive and v or nil
+	end
+	-- Moves the switches to what the visuals script really has, without sending it back.
+	local function sync()
+		local v = running()
+		quiet = true
+		power:Set(v ~= nil)
+		if v and built then
+			for key, c in C do
+				local now = v.cfg[key]
+				if key == "clean" then now = v.cleaned elseif key == "compare" then now = v.compare end
+				if now ~= nil then c:Set(now) end
+			end
+		end
+		quiet = false
+	end
+	local function send(key, fn)
+		return function(value)
+			if quiet then return end
+			wake()
+			local v = running()
+			if not v then
+				ui:Notify("Turn the visuals on first", 3)
+				return task.defer(sync)
+			end
+			v.hidden = false
+			if fn then fn(v, value) else v.set(key, value) end
+		end
+	end
+	local function build(v)
+		if built then return end
+		built = true
+		local sky, look = tab:Section("Real life sky"), tab:Section("Look")
+		C.look = look:Choice({ name = "Style", options = { "Photo", "Natural", "Vivid", "Cinematic" }, value = v.cfg.look, callback = send("look") })
+		local turn = 0
+		C.strength = look:Slider({ name = "Strength", desc = "How far it goes from the game's own look", min = 0, max = 150, step = 5, value = v.cfg.strength,
+			format = function(n) return n .. "%" end,
+			-- Each change makes new lighting, so it waits until you let go.
+			callback = send("strength", function(_, n)
+				turn += 1
+				local my = turn
+				task.delay(0.4, function()
+					local now = running()
+					if my ~= turn or not now then return end
+					wake()
+					now.set("strength", n)
+				end)
+			end) })
+
+		C.realsky = sky:Toggle({ name = "Real life sky", desc = "The sky follows your real time of day and weather", value = v.cfg.realsky, callback = send("realsky") })
+		local outside, place = sky:Info({ name = "Outside now", value = "" }), sky:Info({ name = "City", value = "" })
+		local function use()
+			if not typed:find("%S") then return ui:Notify("Type your city first", 3) end
+			send("city", function(now) now.setCity(typed) end)()
+		end
+		typed = v.cfg.city
+		A.visuals.cityBox = sky:Input({ placeholder = "Your city, for its weather", value = typed, callback = function(s) typed = s end, enter = use })
+		sky:Button({ name = "Use this city", desc = "Only the city name goes to open-meteo.com", text = "Use", callback = use })
+		sky:Button({ name = "Forget my city", desc = "Uses only your clock, no weather", text = "Forget", callback = function()
+			typed = ""
+			A.visuals.cityBox:Set("")
+			send("city", function(now) now.setCity("") end)()
+		end })
+		C.skyshift = sky:Slider({ name = "Clock shift", desc = "Without a city, fixes the time above if it is wrong", min = -14, max = 14, step = 0.5, value = v.cfg.skyshift,
+			format = function(n) return string.format("%+g h", n) end, callback = send("skyshift", function(now, n)
+				now.cfg.skyshift = n
+				now.save()
+			end) })
+		function A.visuals.words()
+			local now = running()
+			if not now or not now.skyText then return end
+			local a, b = now.skyText()
+			outside:Set(a)
+			place:Set(b)
+		end
+
+		-- Everything else comes from the script's own list, so new switches show up here by themselves.
+		local sections = { Look = look }
+		for _, item in v.list do
+			if item.key ~= "on" and not C[item.key] then
+				sections[item.group] = sections[item.group] or tab:Section(item.group)
+				local fn = item.key == "clean" and function(now, on) now.clean(on) end or item.key == "compare" and function(now, on) now.setCompare(on) end or nil
+				C[item.key] = sections[item.group]:Toggle({ name = item.name, desc = item.note, value = v.cfg[item.key], callback = send(item.key, fn) })
+			end
+		end
+		sections.View:Button({ name = "Preview the effects", desc = "Shows them all with a pretend fish", text = "Preview", callback = send("preview", function(now) now.preview() end) })
+	end
+	local function ready(v)
+		wake()
+		if not v.list or not v.skyText then return ui:Notify("This visuals script is an old version", 5) end
+		if not v.cfg.on then v.set("on", true) end
+		-- A failed build is cleared and tried again, so the tab never stays half empty.
+		for try = 1, 3 do
+			local fine, why = pcall(build, v)
+			wake()
+			if fine then break end
+			log("visuals menu:", tostring(why))
+			built = false
+			table.clear(C)
+			for _, h in tab.page:GetChildren() do if h:IsA("Frame") and h ~= top.card.Parent then h:Destroy() end end
+			for i = #ui.index, 1, -1 do if ui.index[i].tab == tab and not ui.index[i].obj:IsDescendantOf(tab.page) then table.remove(ui.index, i) end end
+			task.wait(0.2)
+			wake()
+		end
+		v.changed = function() if A.alive then wake() sync() end end
+		sync()
+	end
+	local function start()
+		if busy then return end
+		if running() then
+			mine = cfg.visuals
+			return ready(running())
+		end
+		busy = true
+		state:Set("Downloading")
+		task.spawn(function()
+			wake()
+			local ok, e = pcall(function()
+				local code = game:HttpGet(LINK)
+				wake()
+				local f, why = loadstring(code)
+				if not f then error(why, 0) end
+				-- Turned off, or unloaded, while it was downloading.
+				if not A.alive or not cfg.visuals then return end
+				state:Set("Starting")
+				-- The executor can lose its rights while this starts. A broken copy is cleared, then it starts again.
+				for try = 1, 4 do
+					local good, bad = pcall(f)
+					wake()
+					if good then mine = true break end
+					log("visuals, try " .. try .. ":", tostring(bad))
+					local half = getgenv().FischVisuals
+					if half then half.alive = false pcall(half.unload) end
+					if try == 4 then error(bad, 0) end
+					task.wait(0.7)
+					wake()
+				end
+			end)
+			wake()
+			busy = false
+			if not A.alive then return end
+			if not ok or cfg.visuals and not running() then
+				log("visuals:", tostring(e))
+				ui:Notify("The visuals did not load, see the console", 5)
+			elseif running() then
+				ready(running())
+			end
+			sync()
+		end)
+	end
+	function A.stopVisuals(all)
+		wake()
+		local v = running()
+		if not v then return end
+		v.changed = nil
+		if all or mine then v.unload() end
+		mine = false
+	end
+	power = top:Toggle({ name = "Visuals", desc = "Downloads the newest version and turns it on", value = running() ~= nil, callback = function(on)
+		if quiet then return end
+		cfg.visuals = on
+		save()
+		if on then start() else A.stopVisuals(true) end
+	end })
+	task.spawn(function()
+		while A.alive do
+			wake()
+			local v = running()
+			if not busy then state:Set(v and (v.hidden and "Hidden, press PageDown" or math.round(v.fps or 0) .. " FPS") or "Off") end
+			if v == nil and power.value and not busy then sync() end
+			if v and ui.current == tab and A.visuals.words then A.visuals.words() end
+			task.wait(1)
+		end
+	end)
+	-- The menu finishes first.
+	if cfg.visuals or running() then task.delay(1.5, function() if A.alive and (cfg.visuals or running()) then wake() start() end end) end
+end
+
 local stats = ui:Tab("Stats")
 local session = stats:Section("This session")
 local sCaught = session:Info({ name = "Caught", value = "0" })
@@ -10077,6 +10273,7 @@ function A.unload()
 	if A.appraise then A.appraise.on = false end
 	if A.stopZoom then A.stopZoom() end
 	if A.poison then A.poison.stop() end
+	if A.stopVisuals then pcall(A.stopVisuals) end
 	hideZones()
 	hideWorth()
 	A.hideHook()
