@@ -12,7 +12,7 @@ local Http, Materials = game:GetService("HttpService"), game:GetService("Materia
 local Terrain = workspace.Terrain
 local FILE = "fisch_visuals.json"
 
-local V = { alive = true, conns = {}, log = {}, cfg = { on = true, look = "Natural", strength = 100, light = true, materials = true, water = true, clouds = true, lamps = true, snow = true, wet = true, glow = true, photo = true, lens = false, reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = false, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true } }
+local V = { alive = true, conns = {}, log = {}, cfg = { on = true, look = "Natural", strength = 100, light = true, materials = true, water = true, clouds = true, lamps = true, snow = true, wet = true, glow = true, photo = true, lens = false, reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = false, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true } }
 getgenv().FischVisuals = V
 pcall(function()
 	for k, v in Http:JSONDecode(readfile(FILE)) do
@@ -242,7 +242,11 @@ local function sort(d)
 	local kind
 	if d.Material == Enum.Material.Sand or d.Material == Enum.Material.Snow then
 		local _, sat, val = d.Color:ToHSV()
-		if sat < 0.12 and val > 0.8 then kind = "snow" end
+		if sat < 0.12 and val > 0.65 then kind = "snow" end
+	elseif d.Material == Enum.Material.Grass or d.Material == Enum.Material.LeafyGrass then
+		-- White leaves carry snow. With the grass texture they look grainy.
+		local _, sat, val = d.Color:ToHSV()
+		if sat < 0.12 and val > 0.65 then kind = "snow" end
 	elseif d.Material == Enum.Material.Neon then
 		local s = d.Size
 		if math.max(s.X, s.Y, s.Z) < 10 and not d:FindFirstChildWhichIsA("Light", true) then kind = "glow" end
@@ -372,7 +376,7 @@ local function bare()
 end
 
 local function save() pcall(writefile, FILE, Http:JSONEncode(cfg)) end
-local LIGHT_ONLY = { reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = true, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true }
+local LIGHT_ONLY = { reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = true, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true }
 function V.set(key, value)
 	cfg[key] = value
 	-- The UI effects need no new lighting, so nothing freezes.
@@ -463,10 +467,10 @@ end
 local okHost, host = pcall(function() return gethui() end)
 if not okHost or not host then host = game:GetService("CoreGui") end
 local gui = make("ScreenGui", { Name = "FischVisuals", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9500, Enabled = false, Parent = host })
-local win = make("Frame", { Parent = gui, Active = true, Position = UDim2.new(1, -650, 0, 70), Size = UDim2.fromOffset(620, 690), BackgroundColor3 = PANEL }, { round(14), make("UIStroke", { Color = LINE, Thickness = 1.5 }) })
+local win = make("Frame", { Parent = gui, Active = true, Position = UDim2.new(1, -950, 0, 70), Size = UDim2.fromOffset(920, 690), BackgroundColor3 = PANEL }, { round(14), make("UIStroke", { Color = LINE, Thickness = 1.5 }) })
 make("TextButton", { Parent = win, Modal = true, Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(1, 1) })
 text(win, "Visuals", 20, 16, 150, 20, INK, Enum.Font.GothamBold)
-local fps = text(win, "", 480, 16, 120, 13, DIM)
+local fps = text(win, "", 780, 16, 120, 13, DIM)
 fps.TextXAlignment = Enum.TextXAlignment.Right
 
 -- Darker corners, like a real lens. Sits under the game's own menus.
@@ -544,6 +548,12 @@ target(show, function() V.show(false) V.preview() end)
 text(win, "View", 320, 532, 200, 13, HOT, Enum.Font.GothamBold)
 switch("Clean view", "Hides the HUD and name tags", "clean", 558, 320)
 switch("Compare", "Flips the effects every 3 seconds", "compare", 602, 320)
+text(win, "World", 620, 54, 200, 13, HOT, Enum.Font.GothamBold)
+switch("Living snow", "Footprints, powder, breath and glitter", "snowfx", 82, 620)
+switch("Living water", "Sun glitter, rain rings and wakes", "waterfx", 122, 620)
+switch("Golden hours", "Warm low sun, cool blue nights", "hourfx", 162, 620)
+switch("Night lights", "Lamp halos, motes, shooting stars", "nightfx", 202, 620)
+switch("Top quality", "Highest Roblox graphics level", "maxq", 242, 620)
 text(win, "End: menu.  PageDown: effects.  PageUp: clean view.", 20, 656, 400, 11, DIM, Enum.Font.Gotham)
 local badge = make("TextLabel", { Parent = make("ScreenGui", { Name = "FischVisualsBadge", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9400, Parent = host }), Visible = false, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 64), Size = UDim2.fromOffset(130, 28), BackgroundColor3 = PANEL, BackgroundTransparency = 0.15, TextSize = 13, Font = Enum.Font.GothamMedium }, { round(8) })
 table.insert(draws, function()
@@ -1415,6 +1425,285 @@ do
 		if j and given and j.Transform == given then j.Transform = kept end
 		undress()
 		world:Destroy()
+	end
+end
+
+---------------------------------------------------------------- the world: snow, water, the hours of the day and the nights
+
+do
+	local function keys(...)
+		local t = {}
+		for i, v in { ... } do t[i] = NumberSequenceKeypoint.new(v[1], v[2]) end
+		return NumberSequence.new(t)
+	end
+	-- A particle appears where its attachment is a moment later, so each effect takes turns on a row of them.
+	local function pool(n, props)
+		local list, i = {}, 0
+		for k = 1, n do
+			local a = make("Attachment", { Name = "VisualsWorld", Parent = Terrain })
+			local q = table.clone(props)
+			q.Parent, q.Enabled = a, false
+			list[k] = { a = a, e = make("ParticleEmitter", q) }
+		end
+		return function(at, count, tint)
+			i = i % n + 1
+			local s = list[i]
+			s.a.WorldPosition = at
+			if tint then s.e.Color = ColorSequence.new(tint) end
+			s.e:Emit(count or 1)
+		end, list
+	end
+	local all = {}
+	local function row(n, props)
+		local emit, list = pool(n, props)
+		for _, s in list do table.insert(all, s.a) end
+		return emit
+	end
+	local WHITE, FROST = Color3.new(1, 1, 1), Color3.fromRGB(225, 236, 250)
+	local SMOKE = "rbxasset://textures/particles/smoke_main.dds"
+	local flat = { Texture = RIPPLE, Orientation = Enum.ParticleOrientation.VelocityPerpendicular, Speed = NumberRange.new(0.02), SpreadAngle = Vector2.zero, LightEmission = 0.2 }
+	local function ripple(life, from, to, clear)
+		local q = table.clone(flat)
+		q.Lifetime, q.Size, q.Transparency = NumberRange.new(life), keys({ 0, from }, { 1, to }), keys({ 0, clear }, { 1, 1 })
+		return q
+	end
+	local glint = row(28, { Texture = SPARK, LightEmission = 1, LightInfluence = 0, Lifetime = NumberRange.new(0.25, 0.55), Speed = NumberRange.new(0), Rotation = NumberRange.new(0, 90), Size = keys({ 0, 0 }, { 0.4, 0.5 }, { 1, 0 }), Transparency = keys({ 0, 0.1 }, { 1, 0.5 }) })
+	local farGlint = row(28, { Texture = SPARK, LightEmission = 1, LightInfluence = 0, Lifetime = NumberRange.new(0.25, 0.6), Speed = NumberRange.new(0), Rotation = NumberRange.new(0, 90), Size = keys({ 0, 0 }, { 0.4, 1.7 }, { 1, 0 }), Transparency = keys({ 0, 0.15 }, { 1, 0.5 }) })
+	local twinkle = row(12, { Texture = SPARK, LightEmission = 1, LightInfluence = 0, Lifetime = NumberRange.new(0.3, 0.7), Speed = NumberRange.new(0), Rotation = NumberRange.new(0, 90), Size = keys({ 0, 0 }, { 0.5, 0.22 }, { 1, 0 }), Transparency = keys({ 0, 0 }, { 1, 0.4 }) })
+	local powder = row(8, { Texture = SMOKE, Color = ColorSequence.new(FROST), LightInfluence = 0.8, Lifetime = NumberRange.new(0.5, 0.9), Speed = NumberRange.new(1, 3), SpreadAngle = Vector2.new(60, 60), Drag = 3, Acceleration = Vector3.new(0, -4, 0), Rotation = NumberRange.new(0, 360), Size = keys({ 0, 0.3 }, { 1, 1.1 }), Transparency = keys({ 0, 0.45 }, { 1, 1 }) })
+	local breath = row(4, { Texture = SMOKE, Color = ColorSequence.new(WHITE), LightInfluence = 0.7, Lifetime = NumberRange.new(1, 1.6), Speed = NumberRange.new(0.6, 1.1), SpreadAngle = Vector2.new(14, 14), Drag = 1.5, Acceleration = Vector3.new(0, 0.5, 0), Rotation = NumberRange.new(0, 360), Size = keys({ 0, 0.12 }, { 1, 0.9 }), Transparency = keys({ 0, 0.72 }, { 1, 1 }) })
+	local drop = row(30, ripple(0.7, 0.1, 1.6, 0.35))
+	local wake2 = row(16, ripple(1.6, 0.8, 7, 0.45))
+	local foam = row(12, { Texture = SMOKE, Color = ColorSequence.new(WHITE), LightInfluence = 0.8, Lifetime = NumberRange.new(0.6, 1.2), Speed = NumberRange.new(2, 6), SpreadAngle = Vector2.new(50, 50), Drag = 2, Acceleration = Vector3.new(0, -14, 0), Rotation = NumberRange.new(0, 360), Size = keys({ 0, 0.4 }, { 1, 1.5 }), Transparency = keys({ 0, 0.4 }, { 1, 1 }) })
+
+	local rays = RaycastParams.new()
+	rays.FilterType, rays.IgnoreWater = Enum.RaycastFilterType.Exclude, false
+	local function cast(from, dir)
+		return workspace:Raycast(from, dir, rays)
+	end
+	local function chance(n) return math.random() < n end
+
+	------------ snow: prints, powder, breath and glitter
+	local prints, side, lastStep, cold, nextBreath = {}, 1, nil, -100, 0
+	local function print2(at, look, normal)
+		local p = make("Part", { Name = "Print", Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.SmoothPlastic, Color = Color3.fromRGB(120, 142, 182), Transparency = 0.5, Size = Vector3.new(0.75, 0.05, 1.25), Parent = FX.world }, { make("SpecialMesh", { MeshType = Enum.MeshType.Sphere }) })
+		local right = look:Cross(normal).Unit
+		p.CFrame = CFrame.fromMatrix(at, right, normal)
+		table.insert(prints, p)
+		if #prints > 40 then table.remove(prints, 1):Destroy() end
+		Tween:Create(p, TweenInfo.new(5, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, 9), { Transparency = 1 }):Play()
+		task.delay(14.2, function()
+			wake()
+			local i = table.find(prints, p)
+			if i then table.remove(prints, i) p:Destroy() end
+		end)
+	end
+	local function snowy(char, root, hum, cam, day, now)
+		local hit = cast(root.Position, Vector3.new(0, -5, 0))
+		local on2 = hit and hit.Material == Enum.Material.Snow
+		if on2 then
+			cold = now
+			local v = root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+			if v.Magnitude > 4 and hum.FloorMaterial ~= Enum.Material.Air then
+				if not lastStep or (root.Position - lastStep).Magnitude > 2.4 then
+					lastStep, side = root.Position, -side
+					local look = v.Unit
+					local at = hit.Position + look:Cross(Vector3.yAxis) * 0.5 * side
+					print2(at + hit.Normal * 0.01, (look - hit.Normal * look:Dot(hit.Normal)).Unit, hit.Normal)
+					powder(at + Vector3.new(0, 0.2, 0), v.Magnitude > 22 and 5 or 3)
+				end
+			end
+		end
+		local head = char:FindFirstChild("Head")
+		if head and now - cold < 12 and now > nextBreath then
+			nextBreath = now + 3.4 + math.random()
+			breath(head.Position + head.CFrame.LookVector * 0.75 - Vector3.new(0, 0.25, 0), 3)
+		end
+		if day and now - cold < 12 then
+			for _ = 1, 2 do
+				local a, r = math.random() * math.pi * 2, 4 + math.random() * 34
+				local h = cast(root.Position + Vector3.new(math.cos(a) * r, 14, math.sin(a) * r), Vector3.new(0, -30, 0))
+				if h and h.Material == Enum.Material.Snow then twinkle(h.Position + h.Normal * 0.05, 1, WHITE) end
+			end
+		end
+	end
+
+	------------ water: the sun or moon glitters on it, rain rings, and a wake behind you
+	local lastWake
+	local function watery(root, hum, cam, day, low, now)
+		local eye = cam.CFrame.Position
+		local dir = day and Lighting:GetSunDirection() or Lighting:GetMoonDirection()
+		local tint = day and WHITE:Lerp(Color3.fromRGB(255, 196, 110), low) or Color3.fromRGB(190, 214, 255)
+		local level = FX.level
+		if not level or chance(0.05) then
+			local h = cast(Vector3.new(root.Position.X, eye.Y, root.Position.Z) + cam.CFrame.LookVector * Vector3.new(1, 0, 1) * math.random(5, 90), Vector3.new(0, -160, 0))
+			if h and h.Material == Enum.Material.Water then level = h.Position.Y FX.level = level end
+		end
+		if level and eye.Y > level + 1 and dir.Y > 0.04 then
+			local flatDir = (dir * Vector3.new(1, 0, 1))
+			flatDir = flatDir.Magnitude > 0.01 and flatDir.Unit or Vector3.xAxis
+			local up = eye.Y - level
+			-- A mirror would show the sun at this distance. Waves smear it into a long path.
+			local far = math.clamp(up * flatDir:Dot(dir) / dir.Y, 6, 170)
+			local cross = flatDir:Cross(Vector3.yAxis)
+			for _ = 1, day and 4 or 2 do
+				local d = far * (0.45 + math.random() ^ 1.6 * 1.9)
+				local spot2 = Vector3.new(eye.X, level, eye.Z) + flatDir * d + cross * (math.random() - math.random()) * (5 + d * 0.22)
+				local _, seen = cam:WorldToViewportPoint(spot2)
+				if seen then
+					local h = cast(eye, (spot2 - eye) * 1.05)
+					if h and h.Material == Enum.Material.Water then (d > 55 and farGlint or glint)(h.Position + Vector3.new(0, 0.12, 0), 1, tint) end
+				end
+			end
+		end
+		if raining() then
+			for _ = 1, 5 do
+				local a, r = math.random() * math.pi * 2, math.random() ^ 0.7 * 55
+				local h = cast(Vector3.new(eye.X + math.cos(a) * r, eye.Y + 25, eye.Z + math.sin(a) * r), Vector3.new(0, -140, 0))
+				if h and h.Normal.Y > 0.8 then
+					if h.Material == Enum.Material.Water then drop(h.Position + Vector3.new(0, 0.08, 0), 1, WHITE) else twinkle(h.Position + Vector3.new(0, 0.1, 0), 1, FROST) end
+				end
+			end
+		end
+		local seat = hum.SeatPart
+		local body = seat and seat.AssemblyRootPart or root
+		local v = body.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+		if v.Magnitude > (seat and 10 or 5) and (not lastWake or now - lastWake > (seat and 0.05 or 0.16)) and (seat or hum:GetState() == Enum.HumanoidStateType.Swimming) then
+			local back = seat and body.Position - v.Unit * 5 or body.Position
+			local h = cast(back + Vector3.new(0, 8, 0), Vector3.new(0, -24, 0))
+			if h and h.Material == Enum.Material.Water then
+				lastWake = now
+				wake2(h.Position + Vector3.new(0, 0.1, 0), 1, WHITE)
+				if seat then foam(h.Position + Vector3.new(math.random() * 3 - 1.5, 0.2, math.random() * 3 - 1.5), 3) end
+			end
+		end
+	end
+
+	------------ the hours: gold when the sun is low, clear at noon, cool blue at night
+	local grade = make("ColorCorrectionEffect", { Name = "VisualsHours", Parent = Lighting })
+	local function hours(low, night, dt)
+		local want = cfg.on and active() and cfg.hourfx
+		local tint = want and WHITE:Lerp(Color3.fromRGB(255, 244, 230), low):Lerp(Color3.fromRGB(226, 235, 255), night) or WHITE
+		local k = math.min(dt * 2, 1)
+		grade.TintColor = grade.TintColor:Lerp(tint, k)
+		grade.Saturation += ((want and 0.06 + 0.14 * low + 0.06 * night or 0) - grade.Saturation) * k
+		grade.Contrast += ((want and 0.04 or 0) - grade.Contrast) * k
+	end
+
+	------------ nights: halos on the lamps, warm motes around them, and a shooting star now and then
+	local halos, nextStar, nextHalo = {}, 0, 0
+	local mote = row(10, { Texture = SPARK, LightEmission = 1, LightInfluence = 0, Lifetime = NumberRange.new(2.5, 4.5), Speed = NumberRange.new(0.3, 0.9), SpreadAngle = Vector2.new(180, 180), Acceleration = Vector3.new(0, 0.25, 0), Size = keys({ 0, 0 }, { 0.3, 0.2 }, { 1, 0 }), Transparency = keys({ 0, 0.2 }, { 1, 0.6 }) })
+	local function darken()
+		for d, b in halos do b:Destroy() halos[d] = nil end
+	end
+	local function lampy(cam)
+		local near, at = {}, cam.CFrame.Position
+		for d in lamps do
+			local p = d.Parent
+			if p and d.Enabled and d:IsDescendantOf(workspace) and d.Brightness > 0.2 and not d:IsDescendantOf(FX.world) and not d:IsDescendantOf(Player.Character) then
+				local pos = p:IsA("BasePart") and p.Position or p:IsA("Attachment") and p.WorldPosition
+				local far = pos and (pos - at).Magnitude
+				if far and far < 170 then table.insert(near, { far, d, p, pos }) end
+			end
+		end
+		table.sort(near, function(x, y) return x[1] < y[1] end)
+		local keep, taken = {}, {}
+		for _, e in near do
+			if #taken >= 20 then break end
+			local free = true
+			for _, q in taken do if (q - e[4]).Magnitude < 3 then free = false break end end
+			if free then
+				table.insert(taken, e[4])
+				keep[e[2]] = e
+			end
+		end
+		for d, b in halos do if not keep[d] then b:Destroy() halos[d] = nil end end
+		for d, e in keep do
+			if not halos[d] then
+				local s = math.clamp(d.Range * 0.42, 3, 9)
+				local b = make("BillboardGui", { Name = "VisualsHalo", Adornee = e[3], Size = UDim2.fromScale(s, s), LightInfluence = 0, Brightness = 1, Parent = host })
+				local g = make("ImageLabel", { Parent = b, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = GLOW, ImageColor3 = d.Color, ImageTransparency = 1 })
+				ease(g, 0.8, { ImageTransparency = 0.7 })
+				halos[d] = b
+			end
+			if e[1] < 70 and chance(0.35) then mote(e[4] + Vector3.new(math.random() * 6 - 3, math.random() * 3 - 1.5, math.random() * 6 - 3), 1, d.Color:Lerp(Color3.fromRGB(255, 205, 130), 0.5)) end
+		end
+	end
+	function FX.star()
+		local cam = workspace.CurrentCamera
+		local a = math.atan2(cam.CFrame.LookVector.Z, cam.CFrame.LookVector.X) + (math.random() - 0.5) * 1.2
+		local from = cam.CFrame.Position + Vector3.new(math.cos(a) * 900, 380 + math.random() * 160, math.sin(a) * 900)
+		local go = Vector3.new(-math.sin(a), -0.35, math.cos(a)) * (chance(0.5) and 1 or -1)
+		go = Vector3.new(go.X, -0.35, go.Z) * 520
+		local p = make("Part", { Name = "Star", Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.Neon, Color = WHITE, Shape = Enum.PartType.Ball, Size = Vector3.one * 3, Position = from, Parent = FX.world })
+		local x, y = make("Attachment", { Parent = p, Position = Vector3.new(0, 1.6, 0) }), make("Attachment", { Parent = p, Position = Vector3.new(0, -1.6, 0) })
+		make("Trail", { Parent = p, Attachment0 = x, Attachment1 = y, FaceCamera = true, Lifetime = 0.55, LightEmission = 1, LightInfluence = 0, Color = ColorSequence.new(WHITE, Color3.fromRGB(150, 195, 255)), Transparency = keys({ 0, 0 }, { 1, 1 }), WidthScale = keys({ 0, 1 }, { 1, 0 }) })
+		ease(p, 1.1, { Position = from + go, Transparency = 1 }, Enum.EasingStyle.Linear)
+		gone(p, 1.8)
+	end
+
+	------------ top graphics quality, with a way back when the frame rate cannot take it
+	local R, before, slow, rest = settings().Rendering, nil, 0, 0
+	local function quality(dt, now)
+		if active() and cfg.maxq and now > rest then
+			if not before then
+				before = R.QualityLevel
+				R.QualityLevel = Enum.QualityLevel.Level21
+			end
+			slow = V.fps and V.fps < 42 and slow + dt or 0
+			if slow > 8 then
+				rest, slow = now + 90, 0
+				R.QualityLevel, before = before, nil
+			end
+		elseif before then
+			R.QualityLevel, before = before, nil
+		end
+	end
+
+	local tick2, tock = 0, 0
+	on(RunService.RenderStepped, function(dt)
+		tick2 += dt
+		if tick2 < 1 / 30 then return end
+		local step = tick2
+		tick2 = 0
+		safe("world", function()
+			local now = os.clock()
+			local char, cam = Player.Character, workspace.CurrentCamera
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local h = Lighting.ClockTime
+			local day = h > 6 and h < 18
+			-- 1 when the sun touches the horizon, 0 one and a half hours away from it.
+			local low = math.clamp(1 - math.min(math.abs(h - 6.2), math.abs(h - 17.8)) / 1.5, 0, 1)
+			local night = day and 0 or 1 - low
+			hours(low, night, step)
+			tock += step
+			if tock > 1 then
+				quality(tock, now)
+				tock = 0
+			end
+			if not (active() and root and hum and cam) then return darken() end
+			rays.FilterDescendantsInstances = { char, workspace.zones, FX.world }
+			if cfg.snowfx then snowy(char, root, hum, cam, day, now) end
+			if cfg.waterfx then watery(root, hum, cam, day, low, now) end
+			if cfg.nightfx and not day then
+				if now > nextHalo then nextHalo = now + 0.5 lampy(cam) end
+				if nextStar == 0 then nextStar = now + 12 end
+				if now > nextStar then nextStar = now + 25 + math.random() * 35 FX.star() end
+			else
+				nextStar = 0
+				if next(halos) then darken() end
+			end
+		end)
+	end)
+	local rest0 = FX.rest
+	function FX.rest()
+		rest0()
+		wake()
+		darken()
+		for _, a in all do a:Destroy() end
+		grade:Destroy()
+		if before then R.QualityLevel = before end
 	end
 end
 
