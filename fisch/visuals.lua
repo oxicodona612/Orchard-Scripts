@@ -12,7 +12,7 @@ local Http, Materials = game:GetService("HttpService"), game:GetService("Materia
 local Terrain = workspace.Terrain
 local FILE = "fisch_visuals.json"
 
-local V = { alive = true, conns = {}, log = {}, cfg = { on = true, look = "Natural", strength = 100, light = true, materials = true, water = true, clouds = true, lamps = true, snow = true, wet = true, glow = true, photo = true, lens = false, reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = false, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true } }
+local V = { alive = true, conns = {}, log = {}, cfg = { on = true, look = "Natural", strength = 100, light = true, materials = true, water = true, clouds = true, lamps = true, snow = true, wet = true, glow = true, photo = true, lens = false, realsky = false, city = "", skyshift = 0, reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = false, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true } }
 getgenv().FischVisuals = V
 pcall(function()
 	for k, v in Http:JSONDecode(readfile(FILE)) do
@@ -25,6 +25,150 @@ V.hidden, V.compare, V.cleaned = false, false, false
 local function active() return V.alive and cfg.on and not V.hidden end
 local function log(...) table.insert(V.log, table.concat({ ... }, " ")) end
 local function on(signal, fn) table.insert(V.conns, signal:Connect(fn)) end
+
+---------------------------------------------------------------- the real sky outside
+
+-- Your own clock moves the sun. With a city, Open-Meteo (free, no account) adds sunrise, sunset and the weather there.
+-- Only the city name you typed goes out, and only while this is on.
+local Sky = { on = false, rain = 0, snow = 0, fog = 0, turn = 0, next = 0 }
+V.sky = Sky
+do
+	local WORDS = { [0] = "Clear", "Mostly clear", "Partly cloudy", "Overcast", [45] = "Fog", [48] = "Fog", [51] = "Drizzle", [53] = "Drizzle", [55] = "Drizzle", [56] = "Drizzle", [57] = "Drizzle",
+		[61] = "Light rain", [63] = "Rain", [65] = "Heavy rain", [66] = "Icy rain", [67] = "Icy rain", [71] = "Light snow", [73] = "Snow", [75] = "Heavy snow", [77] = "Snow",
+		[80] = "Showers", [81] = "Showers", [82] = "Heavy showers", [85] = "Snow showers", [86] = "Snow showers", [95] = "Thunderstorm", [96] = "Thunderstorm", [99] = "Thunderstorm" }
+	local HEAVY = { [65] = true, [67] = true, [75] = true, [82] = true, [86] = true, [95] = true, [96] = true, [99] = true }
+	local function clear()
+		Sky.place, Sky.offset, Sky.rise, Sky.set, Sky.lat, Sky.cloud, Sky.word = nil, nil, nil, nil, nil, nil, nil
+		Sky.rain, Sky.snow, Sky.fog = 0, 0, 0
+	end
+	-- Hours into the real day, 0 to 24, and the day of the year.
+	function Sky.now()
+		local d = DateTime.now()
+		local shift = Sky.offset
+		if not shift then
+			local l = d:ToLocalTime()
+			shift = DateTime.fromUniversalTime(l.Year, l.Month, l.Day, l.Hour, l.Minute, l.Second).UnixTimestamp - d.UnixTimestamp + cfg.skyshift * 3600
+		end
+		local t = d.UnixTimestamp + shift
+		return t % 86400 / 3600, os.date("!*t", t).yday
+	end
+	-- The real hour as a game hour. The sun rises at 6 and sets at 18 in the game.
+	function Sky.hour()
+		local h, day = Sky.now()
+		local rise, set = Sky.rise, Sky.set
+		if not rise then
+			-- No city yet, so this is a guess for the middle of the northern half of the world.
+			local tilt = 0.409 * math.sin(2 * math.pi / 365 * day - 1.39)
+			local half = math.acos(math.clamp(-math.tan(math.rad(40)) * math.tan(tilt), -0.95, 0.95)) * 12 / math.pi
+			rise, set = 12.2 - half, 12.2 + half
+		end
+		local long = set - rise
+		if h >= rise and h <= set then return 6 + (h - rise) / long * 12 end
+		return (18 + (h - set) % 24 / (24 - long) * 12) % 24
+	end
+	-- The game builds its light in steps: 0 day or night, 500 the area, 1000 the weather. The real hour goes in after the
+	-- first one, so each area picks its own day or night look by your time.
+	function Sky.start(t)
+		local L = t.Lighting
+		L.ClockTime = Sky.hour()
+		L.Brightness = math.cos(L.ClockTime * math.pi / 12 + math.pi) + 2
+		L.Ambient = (L.ClockTime < 6.5 or L.ClockTime >= 18) and Color3.fromRGB(140, 142, 222) or Color3.fromRGB(138, 138, 138)
+	end
+	-- Real weather takes the place of the game's own weather light.
+	function Sky.keep(t)
+		Sky.saved = nil
+		if not Sky.cloud then return end
+		Sky.saved = {}
+		for k, v in t do Sky.saved[k] = table.clone(v) end
+	end
+	function Sky.back(t)
+		if not Sky.saved then return end
+		for k, v in Sky.saved do
+			for key, value in v do t[k][key] = value end
+		end
+		Sky.saved = nil
+	end
+	function Sky.apply(t)
+		local L, C, A = t.Lighting, t.ColorCorrectionEffect, t.Atmosphere
+		-- Caves and areas that are always dark set their own hour.
+		Sky.on = math.abs(L.ClockTime - Sky.hour()) < 0.05
+		local c = Sky.on and Sky.cloud
+		if not c then return end
+		t.Clouds.Cover = c < 0.08 and 0 or 0.3 + 0.62 * c
+		t.Clouds.Density = c < 0.08 and 0 or 0.25 + 0.5 * c
+		t.Clouds.Color = Color3.new(1, 1, 1):Lerp(Color3.fromRGB(150, 157, 170), math.max(c * c * 0.5, Sky.rain))
+		L.Brightness *= 1 - 0.55 * c * c
+		t.SunRaysEffect.Intensity *= 1 - 0.9 * c
+		A.Haze += 1.1 * c * c + 3.5 * Sky.fog + Sky.rain + Sky.snow
+		A.Density += 0.18 * Sky.fog + 0.05 * math.max(Sky.rain, Sky.snow)
+		C.Saturation -= 0.05 * c
+	end
+	local function get(url)
+		local body = game:HttpGet(url)
+		wake()
+		return Http:JSONDecode(body)
+	end
+	local function clock(s)
+		local h, m = tostring(s):match("T(%d+):(%d+)")
+		return h and tonumber(h) + tonumber(m) / 60
+	end
+	function Sky.fetch()
+		Sky.turn += 1
+		local turn, name = Sky.turn, cfg.city
+		Sky.next = os.clock() + 900
+		if not cfg.realsky or name == "" then clear() Sky.note = nil return end
+		task.spawn(function()
+			wake()
+			local ok, e = pcall(function()
+				if Sky.name ~= name then
+					local found = get("https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&name=" .. Http:UrlEncode(name)).results
+					if turn ~= Sky.turn then return end
+					if not found or not found[1] then
+						clear()
+						Sky.name, Sky.note = nil, "City not found"
+						return
+					end
+					Sky.name, Sky.spot = name, found[1]
+				end
+				local at = Sky.spot
+				local w = get(string.format("https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=cloud_cover,weather_code&daily=sunrise,sunset&timezone=auto&forecast_days=1", at.latitude, at.longitude))
+				if turn ~= Sky.turn then return end
+				local code = w.current.weather_code
+				local rise, set = clock(w.daily.sunrise[1]), clock(w.daily.sunset[1])
+				Sky.rise, Sky.set = nil, nil
+				-- Near the poles the sun can stay up or down all day.
+				if rise and set and set - rise > 0.5 and set - rise < 23.5 then Sky.rise, Sky.set = rise, set end
+				Sky.offset, Sky.cloud, Sky.word = w.utc_offset_seconds, w.current.cloud_cover / 100, WORDS[code] or "Clear"
+				Sky.place, Sky.note = at.name .. (at.country and ", " .. at.country or ""), nil
+				local much = HEAVY[code] and 1 or (code == 61 or code == 71 or code < 60) and 0.35 or 0.65
+				Sky.snow = (code >= 71 and code <= 77 or code == 85 or code == 86) and much or 0
+				Sky.rain = code >= 51 and Sky.snow == 0 and much or 0
+				Sky.fog = (code == 45 or code == 48) and 1 or 0
+			end)
+			if turn ~= Sky.turn or not V.alive then return end
+			wake()
+			if not ok then
+				Sky.next, Sky.note = os.clock() + 120, "No answer, trying again soon"
+				log("sky:", tostring(e))
+			end
+			V.refresh(3)
+		end)
+	end
+	function V.setCity(name)
+		cfg.city = tostring(name):match("^%s*(.-)%s*$")
+		clear()
+		Sky.name, Sky.note = nil, cfg.city ~= "" and "Looking it up" or nil
+		V.save()
+		Sky.fetch()
+		V.refresh(1)
+	end
+	-- The time and weather in words, for a menu.
+	function V.skyText()
+		if not cfg.realsky then return "Off", cfg.city == "" and "None" or cfg.city end
+		local h = Sky.now()
+		return string.format("%02d:%02d%s", h // 1, h % 1 * 60 // 1, Sky.word and ", " .. Sky.word or ""), Sky.note or Sky.place or "None"
+	end
+end
 
 ---------------------------------------------------------------- the looks
 
@@ -48,6 +192,7 @@ local noStart = not pcall(function() return Controller.ObjectMap.Atmosphere.Star
 local function shade(t)
 	if noStart then t.Atmosphere.StartDistance = nil end
 	if not active() then return t end
+	if cfg.realsky then Sky.apply(t) end
 	local look, k = LOOKS[cfg.look], cfg.strength / 100
 	local L, C, A, B, S = t.Lighting, t.ColorCorrectionEffect, t.Atmosphere, t.BloomEffect, t.SunRaysEffect
 	local dark = L.ClockTime < 6.5 or L.ClockTime >= 18
@@ -80,10 +225,17 @@ local function shade(t)
 	end
 	S.Intensity += look.rays * k
 	if cfg.water then t.Terrain.WaterWaveSize = math.max(t.Terrain.WaterWaveSize, 0.22) end
-	if cfg.clouds and t.Clouds.Cover == 0 then
+	if cfg.clouds and t.Clouds.Cover == 0 and not (cfg.realsky and Sky.on and Sky.cloud) then
 		t.Clouds.Cover, t.Clouds.Density = 0.55, 0.45
 	end
 	return t
+end
+local steps = {}
+for at, name in { [100] = "start", [999] = "keep", [1001] = "back" } do
+	table.insert(steps, Controller.HookLighting:BindAtPriority(at, function(t)
+		if active() and cfg.realsky then pcall(Sky[name], t) end
+		return t
+	end))
 end
 local hook = Controller.HookLighting:BindAtPriority(1e6, function(t)
 	local ok, r = pcall(shade, t)
@@ -99,6 +251,7 @@ end
 
 -- Every value the game had is kept here and put back when a switch goes off.
 local kept = {}
+V.refresh = refresh
 local function read(obj, key)
 	local ok, v = pcall(function() return obj[key] end)
 	if ok then return true, v end
@@ -263,6 +416,7 @@ local function raining()
 	local zone = Zones.CurrentZone
 	local under = zone and zone:FindFirstChild("underground")
 	if under and under.Value then return false end
+	if active() and cfg.realsky and Sky.on and Sky.rain > 0 then return true end
 	local w = (RS.world.weather.Value .. " " .. RS.world.clientWeather.Value):lower()
 	return (w:find("rain") or w:find("storm") or w:find("squall") or w:find("hurricane")) ~= nil
 end
@@ -376,12 +530,14 @@ local function bare()
 end
 
 local function save() pcall(writefile, FILE, Http:JSONEncode(cfg)) end
+V.save = save
 local LIGHT_ONLY = { reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = true, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true }
 function V.set(key, value)
 	cfg[key] = value
 	-- The UI effects need no new lighting, so nothing freezes.
 	if LIGHT_ONLY[key] then save() return V.draw() end
 	S.dirty = true
+	if key == "realsky" then Sky.fetch() end
 	apply()
 	refresh()
 	light()
@@ -483,8 +639,12 @@ lens.Enabled = active() and cfg.lens
 
 local hits, draws = {}, {}
 local function target(obj, press, drag) table.insert(hits, { obj = obj, press = press, drag = drag }) end
+-- Other menus read this list, so they always show the same switches.
+V.list = {}
+local group = "Look"
 local function switch(name, note, key, y, x)
 	x = x or 20
+	table.insert(V.list, { group = group, name = name, note = note, key = key })
 	text(win, name, x, y, 200, 14, INK)
 	local sub = text(win, note, x, y + 17, 230, 11, DIM, Enum.Font.Gotham)
 	local track = make("Frame", { Parent = win, Position = UDim2.fromOffset(x + 238, y + 7), Size = UDim2.fromOffset(42, 22) }, { round(11) })
@@ -532,6 +692,7 @@ switch("Wet in the rain", "Wood and stone shine when it rains", "wet", 460)
 switch("Glowing lights", "Fairy lights and neon light things up", "glow", 504)
 switch("Photo textures", "Photo style wood, stone, snow and metal", "photo", 548)
 switch("Camera lens", "Darker corners, like a real photo", "lens", 592)
+group = "Fishing effects"
 text(win, "Game UI", 320, 54, 200, 13, HOT, Enum.Font.GothamBold)
 switch("Reel effects", "Glow, sparks and live progress", "reelfx", 82, 320)
 switch("Shake effects", "Rings and bursts on the popups", "shakefx", 122, 320)
@@ -545,15 +706,18 @@ switch("Camera motion", "Small moves on cast, fight and catch", "camfx", 402, 32
 switch("Souls", "They orbit you with the Black Fairy", "soulfx", 442, 320)
 local show = make("TextLabel", { Parent = win, Position = UDim2.fromOffset(320, 488), Size = UDim2.fromOffset(280, 34), BackgroundColor3 = HOT, TextColor3 = PANEL, Text = "Preview the effects", TextSize = 13, Font = Enum.Font.GothamBold }, { round(8) })
 target(show, function() V.show(false) V.preview() end)
+group = "View"
 text(win, "View", 320, 532, 200, 13, HOT, Enum.Font.GothamBold)
 switch("Clean view", "Hides the HUD and name tags", "clean", 558, 320)
 switch("Compare", "Flips the effects every 3 seconds", "compare", 602, 320)
+group = "World"
 text(win, "World", 620, 54, 200, 13, HOT, Enum.Font.GothamBold)
 switch("Living snow", "Footprints, powder, breath and glitter", "snowfx", 82, 620)
 switch("Living water", "Sun glitter, rain rings and wakes", "waterfx", 122, 620)
 switch("Golden hours", "Warm low sun, cool blue nights", "hourfx", 162, 620)
 switch("Night lights", "Lamp halos, motes, shooting stars", "nightfx", 202, 620)
 switch("Top quality", "Highest Roblox graphics level", "maxq", 242, 620)
+switch("Real life sky", "Your real time of day and weather", "realsky", 282, 620)
 text(win, "End: menu.  PageDown: effects.  PageUp: clean view.", 20, 656, 400, 11, DIM, Enum.Font.Gotham)
 local badge = make("TextLabel", { Parent = make("ScreenGui", { Name = "FischVisualsBadge", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9400, Parent = host }), Visible = false, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 64), Size = UDim2.fromOffset(130, 28), BackgroundColor3 = PANEL, BackgroundTransparency = 0.15, TextSize = 13, Font = Enum.Font.GothamMedium }, { round(8) })
 table.insert(draws, function()
@@ -561,7 +725,11 @@ table.insert(draws, function()
 	badge.Text = V.hidden and "Effects off" or "Effects on"
 	badge.TextColor3 = V.hidden and DIM or HOT
 end)
-function V.draw() wake() for _, d in draws do d() end end
+function V.draw()
+	wake()
+	for _, d in draws do d() end
+	if V.changed then pcall(V.changed) end
+end
 
 ---------------------------------------------------------------- effects on the game's own UI
 
@@ -1579,6 +1747,29 @@ do
 		end
 	end
 
+	------------ rain and snow from the real sky
+	local fall = make("Part", { Name = "Fall", Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Transparency = 1, Size = Vector3.new(90, 1, 90), Parent = FX.world })
+	local DOWN = Enum.NormalId.Bottom
+	local streaks = make("ParticleEmitter", { Parent = fall, Enabled = false, Texture = SMOKE, EmissionDirection = DOWN, Orientation = Enum.ParticleOrientation.FacingCameraWorldUp, Color = ColorSequence.new(Color3.fromRGB(200, 215, 235)), LightInfluence = 0.6, LightEmission = 0.15, Lifetime = NumberRange.new(0.55, 0.75), Speed = NumberRange.new(75, 95), SpreadAngle = Vector2.new(3, 3), Size = keys({ 0, 0.5 }, { 1, 0.5 }), Squash = keys({ 0, 3 }, { 1, 3 }), Transparency = keys({ 0, 0.45 }, { 1, 0.6 }) })
+	local flakes = make("ParticleEmitter", { Parent = fall, Enabled = false, Texture = SMOKE, Rotation = NumberRange.new(0, 360), EmissionDirection = DOWN, Color = ColorSequence.new(WHITE), LightInfluence = 0.7, LightEmission = 0.2, Lifetime = NumberRange.new(5, 7), Speed = NumberRange.new(6, 10), SpreadAngle = Vector2.new(25, 25), Acceleration = Vector3.new(1.2, 0, 0.6), Size = keys({ 0, 0.34 }, { 1, 0.26 }), Transparency = keys({ 0, 0 }, { 0.9, 0.1 }, { 1, 1 }) })
+	local nextRoof, roof = 0, false
+	local function falling(cam, now)
+		local rain, snow2 = 0, 0
+		if cam and active() and cfg.realsky and Sky.on then rain, snow2 = Sky.rain, Sky.snow end
+		if rain + snow2 > 0 then
+			local eye = cam.CFrame.Position
+			if now > nextRoof then
+				nextRoof = now + 0.25
+				roof = cast(eye, Vector3.new(0, 70, 0)) ~= nil or FX.level ~= nil and eye.Y < FX.level
+			end
+			local ahead = cam.CFrame.LookVector * Vector3.new(1, 0, 1)
+			fall.CFrame = CFrame.new(eye + ahead * 22 + Vector3.new(0, 26, 0))
+		end
+		local r, s = not roof and rain or 0, not roof and snow2 or 0
+		streaks.Enabled, flakes.Enabled = r > 0, s > 0
+		streaks.Rate, flakes.Rate = 900 * r, 420 * s
+	end
+
 	------------ the hours: gold when the sun is low, clear at noon, cool blue at night
 	local grade = make("ColorCorrectionEffect", { Name = "VisualsHours", Parent = Lighting })
 	local function hours(low, night, dt)
@@ -1682,8 +1873,9 @@ do
 				quality(tock, now)
 				tock = 0
 			end
-			if not (active() and root and hum and cam) then return darken() end
+			if not (active() and root and hum and cam) then falling() return darken() end
 			rays.FilterDescendantsInstances = { char, workspace.zones, FX.world }
+			falling(cam, now)
 			if cfg.snowfx then snowy(char, root, hum, cam, day, now) end
 			if cfg.waterfx then watery(root, hum, cam, day, low, now) end
 			if cfg.nightfx and not day then
@@ -1857,6 +2049,7 @@ function V.unload()
 	V.alive = false
 	for _, c in V.conns do pcall(function() c:Disconnect() end) end
 	pcall(function() hook:Disconnect() end)
+	for _, h in steps do pcall(function() h:Disconnect() end) end
 	apply()
 	dim()
 	bare()
@@ -1881,6 +2074,12 @@ task.spawn(function()
 		if d:IsA("BasePart") then task.delay(1, function() if V.alive and d.Parent then wake() sort(d) end end) end
 	end)
 	surfaces()
+end)
+task.spawn(function()
+	while V.alive do
+		if cfg.realsky and cfg.city ~= "" and os.clock() >= Sky.next then Sky.fetch() end
+		task.wait(2)
+	end
 end)
 apply()
 refresh()
