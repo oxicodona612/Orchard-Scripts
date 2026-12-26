@@ -3275,12 +3275,49 @@ do
 	end
 end
 
+-- Fish that run from your bar, like the Greater White Shark. They flee to the far side of the bar's edge, so chasing them never works.
+-- With the bar's outer edge a hair short of the fish's last spot, every place it runs to is still on the bar.
+-- Returns the direction to press. At the wall itself the fish turns and escapes, so the bar never touches it.
+function A.pin(rod, fish, bar, size, minFish, maxFish, minBar, maxBar, moveSpeed, accel, dt)
+	local side = fish >= bar and 1 or -1
+	local wall = side == 1 and math.min(maxFish, maxBar) or math.max(minFish, minBar)
+	-- Measured toward the wall, so both sides share the math.
+	local goal = (wall - bar) * side - 0.0015 - size / 2
+	local top = moveSpeed * math.clamp(accel, -1, 1) * 1.5
+	local smooth = 0.85 / math.sqrt(math.max(math.abs(accel), 1e-6))
+	local vel, acc, pos = rod.CurrentVelocity * side, 0, 0
+	if rod.CurrentInputDirection == side then acc = rod.CurrentAcceleration * side end
+	vel, acc = smoothDamp(vel, top, acc, smooth, dt)
+	pos = vel * dt
+	-- Presses on only while the bar still stops in time.
+	acc = 0
+	for _ = 1, 200 do
+		if vel <= 0 or pos > goal then break end
+		vel, acc = smoothDamp(vel, -top, acc, smooth, dt)
+		pos += vel * dt
+	end
+	return pos > goal and -side or side
+end
+
+function A.runsAway(r)
+	local fish = r.core and r.core.fish
+	local behavior = fish and fish.MovementBehaviorEnabled and fish.MovementBehavior
+	return behavior and behavior.Name == "RunAway" or false
+end
+
 local function steer(r, rec)
 	local rod = r.core.rod
 	if not r.active or rod.Disabled or rod.Paused or r.barSize >= r.maxBarPosition - r.minBarPosition then return end
 	local dodge = cfg.bossMoves
 	local free, flee = dodge and rec.free, dodge and rec.flee
 	local hits = dodge and A.bossAreas.ahead(r, rec) or nil
+	if not free and not flee and not hits and A.runsAway(r) then
+		local dir = A.pin(rod, r.fishPosition, r.barPosition, r.barSize, r.minFishPosition, r.maxFishPosition, r.minBarPosition, r.maxBarPosition, r.barMoveSpeed, r.accel, math.clamp(rec.dt, 1e-3, 0.15))
+		if dir ~= rod.CurrentInputDirection then
+			if dir == 1 then rod:InputBegan() else rod:InputEnded() end
+		end
+		return
+	end
 	local path = free and A.bossAreas.CENTER or fishPath(r)
 	local bestDir, best = rod.CurrentInputDirection, math.huge
 	for _, first in { bestDir, -bestDir } do
@@ -3341,12 +3378,19 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		rec.speed = math.max(1, cfg.speed * dice:NextNumber(0.85, 1))
 		if not chance(cfg.perfectCatch) then rec.slipAt = dice:NextNumber(45, 80) end
 	end
+	-- These need every bit of progress and a steady hand.
+	if A.runsAway(r) then rec.runner, rec.slipAt, rec.speed = true, nil, math.min(rec.speed, 2) end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
 	r.OnLoad:Connect(function() A.bossAreas.attach(r, rec) end)
 	r.OnRenderStep:Connect(function(dt)
 		rec.now += dt
 		rec.dt += (math.min(dt, 0.3) - rec.dt) * 0.1
+		-- Big steps throw the bar past the wall, so a low frame rate gets the normal reel speed.
+		if rec.runner and rec.speed > 1 and rec.dt > 0.038 and rec.frames > 15 then
+			rec.speed = 1
+			setSpeed(1)
+		end
 		if not A.alive or not r.active then return end
 		rec.began = rec.began or os.clock()
 		rec.frames = rec.frames + 1
