@@ -193,7 +193,7 @@ function B.sky()
 		hang(CFrame.new(zone.Position) * home.Rotation)
 		local t0, seen = os.clock(), nil
 		while os.clock() - t0 < 15 and hum.Health > 0 and not landed do
-			task.wait(0.5)
+			task.wait(0.2)
 			wake()
 			local p = look()
 			-- The same answer twice means the cloud has settled.
@@ -202,13 +202,13 @@ function B.sky()
 				continue
 			end
 			char:PivotTo(CFrame.new(p) * home.Rotation)
-			task.wait(0.3)
+			task.wait(0.1)
 			wake()
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.Anchored = false
 			local t1 = os.clock()
 			landed = true
-			while os.clock() - t1 < 1.5 and landed do
+			while os.clock() - t1 < 0.7 and landed do
 				task.wait()
 				landed = root.Position.Y > p.Y - 8
 			end
