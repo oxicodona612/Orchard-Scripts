@@ -570,6 +570,26 @@ end
 local UI, Tab, Section = {}, {}, {}
 UI.__index, Tab.__index, Section.__index = UI, Tab, Section
 UI.Themes = ORDER
+-- The colors and settings of the theme in use, for pieces that live outside the window. It is another table after each switch.
+function UI.look() return T end
+-- The body font of the theme, "Medium" or "Bold".
+function UI.face(weight) return face(T.font[1], weight == "Bold" and "Bold" or T.font[5]) end
+-- Dresses a frame outside the window like the page bar: its colors, border and corners.
+function UI.dress(o, r)
+	local function part(home, class)
+		local c = home:FindFirstChildOfClass(class) or Instance.new(class)
+		c.Parent = home
+		return c
+	end
+	o.BackgroundColor3, o.BackgroundTransparency = Color3.new(1, 1, 1), math.max(T.glass, 0.05)
+	part(o, "UICorner").CornerRadius = UDim.new(0, math.min(r * T.round, o.Size.Y.Offset / 2))
+	part(o, "UIGradient").Color = ColorSequence.new(T.rail, T.rail2)
+	local border = part(o, "UIStroke")
+	border.Color, border.Thickness, border.Transparency = Color3.new(1, 1, 1), math.min(T.frameEdge, 3), 0
+	border.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	local g = part(border, "UIGradient")
+	g.Rotation, g.Color, g.Transparency = 35, ColorSequence.new(T.frame[1], T.frame[2]), NumberSequence.new(T.frameEdge > 2 and 0 or 0.35)
+end
 
 ---------------------------------------------------------------- scenes and motion
 
@@ -6493,28 +6513,39 @@ local function showWorth()
 			return o
 		end
 		-- One small pill: what your bag sells for, and the button that sells it.
-		local ink, line, face = Color3.fromRGB(10, 28, 44), Color3.fromRGB(62, 100, 132), Font.fromEnum(Enum.Font.BuilderSansBold)
-		A.worthBox = make("Frame", { Name = "Bag", AnchorPoint = Vector2.new(1, 0.5), BackgroundColor3 = ink, BackgroundTransparency = 0.12, BorderSizePixel = 0 }, worthGui)
-		make("UICorner", { CornerRadius = UDim.new(1, 0) }, A.worthBox)
-		make("UIStroke", { Color = line, Thickness = 1.5, Transparency = 0.25 }, A.worthBox)
-		worthLabel = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), RichText = true, FontFace = face, TextSize = 17, TextColor3 = Color3.fromRGB(255, 240, 190), TextXAlignment = Enum.TextXAlignment.Left }, A.worthBox)
-		sellButton = make("TextButton", { AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), BackgroundColor3 = line, BorderSizePixel = 0, FontFace = face, TextSize = 16, TextColor3 = Color3.new(1, 1, 1) }, A.worthBox)
-		make("UICorner", { CornerRadius = UDim.new(1, 0) }, sellButton)
+		A.worthBox = make("Frame", { Name = "Bag", AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(0, 32), BorderSizePixel = 0 }, worthGui)
+		A.worthLook = nil
+		worthLabel = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), RichText = true, TextXAlignment = Enum.TextXAlignment.Left }, A.worthBox)
+		sellButton = make("TextButton", { AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), BorderSizePixel = 0 }, A.worthBox)
+		A.sellCorner = make("UICorner", {}, sellButton)
+		A.sellEdge = make("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, sellButton)
 		A.sellButton = sellButton
 		worthGui.Parent = gethui()
 		nextWorth = 0
+	end
+	-- The same look as the menu.
+	local look = UI.look()
+	if A.worthLook ~= look then
+		A.worthLook, nextWorth = look, 0
+		UI.dress(A.worthBox, 16)
+		A.sellCorner.CornerRadius = UDim.new(0, math.min(12 * look.round, 12))
+		worthLabel.FontFace, sellButton.FontFace = UI.face("Bold"), UI.face("Bold")
+		worthLabel.TextSize, sellButton.TextSize = 17 * look.font[6], 16 * look.font[6]
+		worthLabel.TextColor3 = look.barText
+		A.sellEdge.Color, A.sellEdge.Enabled = look.sub, look.light == true
 	end
 	local function short(n) return n >= 1e6 and string.format("%.2fM", n / 1e6) or n >= 1e4 and string.format("%.1fK", n / 1e3) or commas(n) end
 	if os.clock() >= nextWorth then
 		nextWorth = os.clock() + 0.5
 		local all, _, kept = inventoryWorth()
 		-- Only what really sells, without favorites and the rarities you turned off.
-		worthLabel.Text = '<font color="#9fb6cf">Bag</font>  ' .. short(all - kept) .. " C$"
+		worthLabel.Text = '<font color="#' .. look.barSub:ToHex() .. '">Bag</font>  ' .. short(all - kept) .. " C$"
 		A.mints = cfg.mintWorth and A.mintWorth() or 0
 	end
 	local sure = os.clock() < sureUntil
 	sellButton.Text = A.selling and "Selling" or sure and "Sell for " .. short((inventoryWorth(true))) .. "?" or "Sell all"
-	sellButton.BackgroundColor3 = sure and Color3.fromRGB(190, 84, 40) or Color3.fromRGB(48, 84, 116)
+	-- It lights up while it waits for the second press.
+	sellButton.BackgroundColor3, sellButton.TextColor3 = sure and look.accents[1] or look.raised, sure and look.ink or look.text
 	local TALL = 32
 	local words, press = cfg.worth and worthLabel.TextBounds.X or 0, cfg.sellButton and sellButton.TextBounds.X + 24 or 0
 	local wide = words + press + (cfg.worth and 28 or 8) - (cfg.worth and cfg.sellButton and 2 or 0)
@@ -11827,9 +11858,9 @@ function A.buildDock()
 	local Backpack = require(RS.client.modules.ui.Backpack)
 	local UIS = game:GetService("UserInputService")
 	local TweenService = game:GetService("TweenService")
-	local SLOT, HIGH, INK, PALE = 66, 60, Color3.fromRGB(10, 28, 44), Color3.fromRGB(223, 233, 244)
-	local WHITE, SOFT = Color3.new(1, 1, 1), Color3.fromRGB(178, 197, 216)
-	local SMALL = Font.fromEnum(Enum.Font.BuilderSansMedium)
+	local SLOT, HIGH, PALE = 66, 60, Color3.fromRGB(223, 233, 244)
+	local WHITE = Color3.new(1, 1, 1)
+	local T = UI.look() -- the menu theme, checked on each frame
 	local D, broken = nil, 0
 
 	local function make(class, props, parent)
@@ -11920,12 +11951,40 @@ function A.buildDock()
 	end
 
 	-- The name under an icon. A name that does not fit keeps its last word: Equipment Bag becomes Bag.
-	local Text, fits = game:GetService("TextService"), {}
-	local function tiny(name)
-		if fits[name] then return fits[name] end
-		local function wide(t) return Text:GetTextSize(t, 13, Enum.Font.BuilderSansMedium, Vector2.new(400, 20)).X end
-		fits[name] = wide(name) <= SLOT - 4 and name or name:match("(%S+)%s*$") or name
-		return fits[name]
+	-- A word that is still too wide for the theme's font gets smaller letters.
+	local function tiny(label, name)
+		local size, room = 13 * T.font[6], SLOT - 6
+		-- Measured on a wide label of its own, because a cut name reports the width of what is left.
+		local ruler = D.ruler
+		ruler.FontFace, ruler.TextSize = label.FontFace, size
+		local function wide(t)
+			ruler.Text = t
+			return ruler.TextBounds.X
+		end
+		if wide(name) > room then name = name:match("(%S+)%s*$") or name end
+		local w = wide(name)
+		label.TextSize, label.Text = w > room and math.max(math.floor(size * room / w), 9) or size, name
+	end
+
+	-- Puts the menu theme on every piece.
+	local function dress()
+		T = UI.look()
+		D.theme = T
+		UI.dress(D.bar, 18)
+		D.pillCorner.CornerRadius = UDim.new(0, math.min(13 * T.round, T.nav == "line" and 2 or 20))
+		D.line.BackgroundColor3 = T.line
+		D.bag.FontFace, D.bag.TextSize = UI.face("Bold"), 16 * T.font[6]
+		D.title.FontFace, D.title.TextSize = UI.face("Bold"), 18 * T.font[6]
+		D.text, D.pillAt = nil, nil
+		-- A font that is still loading measures wrong, so the names are fitted again a moment later.
+		D.again = { os.clock() + 0.4, os.clock() + 1.5, os.clock() + 5 }
+		for _, cell in D.cells do
+			cell.dot.BackgroundColor3 = T.line
+			cell.count.FontFace, cell.count.TextSize, cell.count.TextColor3 = UI.face("Bold"), 13 * T.font[6], T.barText
+			cell.edge.Color = T.rail2
+			cell.label.FontFace = UI.face("Medium")
+			cell.all, cell.state = nil, nil
+		end
 	end
 
 	local function build()
@@ -11937,30 +11996,35 @@ function A.buildDock()
 		D.open = open
 		local gui = make("ScreenGui", { Name = "FischDock", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = -5, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
 		D.gui = gui
-		D.bar = make("Frame", { BackgroundColor3 = INK, BackgroundTransparency = 0.12, BorderSizePixel = 0, Size = UDim2.fromOffset(0, HIGH) }, gui)
-		round(D.bar, UDim.new(0, 18))
-		make("UIStroke", { Color = Color3.fromRGB(62, 100, 132), Thickness = 1.5, Transparency = 0.25 }, D.bar)
+		D.bar = make("Frame", { BorderSizePixel = 0, Size = UDim2.fromOffset(0, HIGH) }, gui)
+		D.ruler = make("TextLabel", { BackgroundTransparency = 1, TextTransparency = 1, Size = UDim2.fromOffset(500, 20), Text = "" }, gui)
 		D.pill = make("Frame", { BackgroundColor3 = PALE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0), Visible = false }, D.bar)
-		round(D.pill, UDim.new(0, 13))
-		D.title = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(700, 22), RichText = true, TextSize = 17, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = PALE, Text = "", TextTransparency = 1 }, gui)
+		D.pillCorner = make("UICorner", {}, D.pill)
+		D.title = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(700, 22), RichText = true, TextColor3 = PALE, Text = "", TextTransparency = 1 }, gui)
 		D.edge = make("UIStroke", { Thickness = 2, Transparency = 1, Color = Color3.fromRGB(8, 16, 26) }, D.title)
 		-- Opens the inventory, in place of the game's "Press G" words.
-		D.bag = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(32, 32), Text = "G", TextSize = 16, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = Color3.fromRGB(150, 178, 204) }, D.bar)
-		D.line = make("Frame", { BackgroundColor3 = Color3.fromRGB(62, 100, 132), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(1, 26) }, D.bar)
+		D.bag = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(32, 32), Text = "G" }, D.bar)
+		D.line = make("Frame", { BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(1, 26) }, D.bar)
 		for i = 1, 9 do
 			local icon = make("ImageLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(28, 28), ZIndex = 3 }, D.bar)
-			local dot = make("Frame", { BackgroundColor3 = Color3.fromRGB(62, 100, 132), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6, 6), ZIndex = 2, Visible = false }, D.bar)
+			local dot = make("Frame", { BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6, 6), ZIndex = 2, Visible = false }, D.bar)
 			round(dot)
-			local count = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Size = UDim2.fromOffset(40, 14), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 13, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = WHITE, Text = "", ZIndex = 4 }, D.bar)
-			make("UIStroke", { Thickness = 1.5, Color = INK }, count)
-			local label = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(SLOT - 2, 14), TextSize = 13, FontFace = SMALL, TextColor3 = SOFT, TextTruncate = Enum.TextTruncate.AtEnd, Text = "", ZIndex = 3 }, D.bar)
-			D.cells[i] = { label = label, icon = icon, dot = dot, count = count, scale = make("UIScale", {}, icon) }
+			local count = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Size = UDim2.fromOffset(40, 14), TextXAlignment = Enum.TextXAlignment.Right, Text = "", ZIndex = 4 }, D.bar)
+			local edge = make("UIStroke", { Thickness = 1.5 }, count)
+			local label = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(SLOT - 2, 14), TextTruncate = Enum.TextTruncate.AtEnd, Text = "", ZIndex = 3 }, D.bar)
+			D.cells[i] = { edge = edge, label = label, icon = icon, dot = dot, count = count, scale = make("UIScale", {}, icon) }
 		end
 		gui.Parent = gethui()
+		dress()
 	end
 
 	local function paint()
 		local now = os.clock()
+		if D.theme ~= UI.look() then dress() end
+		if D.again[1] and now > D.again[1] then
+			table.remove(D.again, 1)
+			for _, cell in D.cells do cell.all = nil end
+		end
 		local list = D.list
 		if now > D.scan or not list then
 			D.scan = now + 0.4
@@ -12010,8 +12074,11 @@ function A.buildDock()
 		A.dockRight, A.dockTop = x0 + wide, mid - HIGH / 2
 		local onBag = mouse.X >= right + 6 and mouse.X < x0 + wide and math.abs(mouse.Y - mid) < HIGH / 2
 		D.onBag = onBag
-		D.bag.TextColor3 = onBag and WHITE or Color3.fromRGB(150, 178, 204)
+		D.bag.TextColor3 = onBag and T.barText or T.barSub
 
+		-- Themes that mark the open page with a line mark your item the same way.
+		local lined = T.nav == "line"
+		local lit = lined and T.accents[1] or T.ink
 		for i, cell in D.cells do
 			local b = list[i]
 			local on = b and b.Visible
@@ -12022,7 +12089,7 @@ function A.buildDock()
 			local all = full and b.ItemName.ContentText or ""
 			if cell.all ~= all then
 				cell.all = all
-				cell.label.Text = full and tiny((words(i, b))) or ""
+				tiny(cell.label, full and (words(i, b)) or "")
 			end
 			if on then
 				local x = b.AbsolutePosition.X - base.X + b.AbsoluteSize.X / 2 - x0
@@ -12031,26 +12098,25 @@ function A.buildDock()
 				cell.label.Position = UDim2.fromOffset(x, HIGH - 5)
 				cell.count.Position = UDim2.fromOffset(x + 28, 18)
 				if cell.icon.Image ~= b.ImageLabel.Image then cell.icon.Image = b.ImageLabel.Image end
-				local state = (held == i and "held" or over == i and "over" or "rest") .. tostring(b.ImageLabel.ImageColor3)
+				local state = (held == i and "held" or over == i and "over" or "rest")
 				if cell.state ~= state then
 					cell.state = state
-					tween(cell.icon, 0.2, { ImageColor3 = held == i and INK or color(b) })
+					tween(cell.icon, 0.2, { ImageColor3 = held == i and lit or T.barText })
 					tween(cell.scale, 0.2, { Scale = (held == i or over == i) and 1.12 or 1 })
-					tween(cell.label, 0.2, { TextColor3 = held == i and INK or over == i and WHITE or SOFT })
-					cell.count.TextColor3 = WHITE
+					tween(cell.label, 0.2, { TextColor3 = held == i and lit or over == i and T.barText or T.barSub })
 				end
 			end
 		end
 
 		-- The pill slides to the item in your hand.
 		if held then
-			local goal, c = UDim2.fromOffset(D.cells[held].x, HIGH / 2), color(list[held])
+			local goal, c = UDim2.fromOffset(D.cells[held].x, lined and 3 or HIGH / 2), T.accents[1]
 			if not D.pill.Visible then
 				D.pill.Visible, D.pill.Position, D.pill.Size, D.pill.BackgroundColor3 = true, goal, UDim2.fromOffset(20, 20), c
 			end
 			if D.held ~= held or D.pillAt ~= goal or D.pillColor ~= c then
 				D.pillAt, D.pillColor = goal, c
-				tween(D.pill, 0.28, { Position = goal, Size = UDim2.fromOffset(SLOT - 2, HIGH - 8), BackgroundColor3 = c })
+				tween(D.pill, 0.28, { Position = goal, Size = lined and UDim2.fromOffset(34, 3) or UDim2.fromOffset(SLOT - 2, HIGH - 8), BackgroundColor3 = c })
 			end
 		elseif D.held then
 			D.pillAt = nil
