@@ -12,7 +12,7 @@ local Http, Materials = game:GetService("HttpService"), game:GetService("Materia
 local Terrain = workspace.Terrain
 local FILE = "fisch_visuals.json"
 
-local V = { alive = true, conns = {}, log = {}, cfg = { on = true, look = "Natural", strength = 100, light = true, materials = true, water = true, clouds = true, lamps = true, snow = true, wet = true, glow = true, photo = true, lens = false, realsky = false, city = "", skyshift = 0, reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = false, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true } }
+local V = { alive = true, conns = {}, log = {}, cfg = { on = true, look = "Natural", strength = 100, light = true, materials = true, water = true, clouds = true, lamps = true, snow = true, wet = true, glow = true, photo = true, lens = false, realsky = false, city = "", skyshift = 0, reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = false, hidemsg = true, rodfx = true, bodyfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true } }
 getgenv().FischVisuals = V
 pcall(function()
 	for k, v in Http:JSONDecode(readfile(FILE)) do
@@ -542,7 +542,7 @@ end
 
 local function save() pcall(writefile, FILE, Http:JSONEncode(cfg)) end
 V.save = save
-local LIGHT_ONLY = { reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = true, hidemsg = true, rodfx = true, bodyfx = true, camfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true }
+local LIGHT_ONLY = { reelfx = true, shakefx = true, catchfx = true, castfx = true, plates = true, hidemsg = true, rodfx = true, bodyfx = true, soulfx = true, aurafx = true, snowfx = true, waterfx = true, hourfx = true, nightfx = true, maxq = true }
 function V.set(key, value)
 	cfg[key] = value
 	-- The UI effects need no new lighting, so nothing freezes.
@@ -713,11 +713,10 @@ switch("Catch banner", "The fish, its size, odds and worth", "catchfx", 162, 320
 switch("Catch in the water", "Splashes, and the fish leaps to you", "castfx", 202, 320)
 switch("Hide the game's message", "The one at the bottom on a catch", "hidemsg", 242, 320)
 switch("Living rod", "Light, motes and a swing trail", "rodfx", 282, 320)
-switch("Rod aura", "Black mist that curls off the rod", "aurafx", 322, 320)
+switch("Rod aura", "Mist in the main colors of your rod", "aurafx", 322, 320)
 switch("Body motion", "You breathe and lean with the fight", "bodyfx", 362, 320)
-switch("Camera motion", "Small moves on cast, fight and catch", "camfx", 402, 320)
-switch("Souls", "They orbit you with the Black Fairy", "soulfx", 442, 320)
-local show = make("TextLabel", { Parent = win, Position = UDim2.fromOffset(320, 488), Size = UDim2.fromOffset(280, 34), BackgroundColor3 = HOT, TextColor3 = PANEL, Text = "Preview the effects", TextSize = 13, Font = Enum.Font.GothamBold }, { round(8) })
+switch("Souls", "They orbit you with the Black Fairy", "soulfx", 402, 320)
+local show = make("TextLabel", { Parent = win, Position = UDim2.fromOffset(320, 448), Size = UDim2.fromOffset(280, 34), BackgroundColor3 = HOT, TextColor3 = PANEL, Text = "Preview the effects", TextSize = 13, Font = Enum.Font.GothamBold }, { round(8) })
 target(show, function() V.show(false) V.preview() end)
 group = "View"
 text(win, "View", 320, 532, 200, 13, HOT, Enum.Font.GothamBold)
@@ -1230,7 +1229,7 @@ do
 		s.x += s.v * dt
 		return s.x
 	end
-	local fov, body, side, wide, shake = spring(70, 11), spring(60, 9), spring(50, 9), spring(40, 7), 0
+	local body, side, wide = spring(60, 9), spring(50, 9), spring(40, 7)
 	local energy, state, was = 0, 0, 0
 
 	-- The game's own message at the bottom. The banner replaces it, so it only goes away while the banner is on.
@@ -1273,6 +1272,87 @@ do
 		for i, v in { ... } do t[i] = NumberSequenceKeypoint.new(v[1], v[2]) end
 		return NumberSequence.new(t)
 	end
+	-- The main colors of a rod, read from its real pictures and its own glow effects. Grey, black and white hardly count.
+	local pictures = {}
+	local function picture(id)
+		if pictures[id] then return pictures[id] end
+		local list, image = {}, nil
+		pcall(function()
+			image = game:GetService("AssetService"):CreateEditableImageAsync(Content.fromUri(id))
+			wake()
+			local size = image.Size
+			local data = image.ReadPixelsBuffer(image, Vector2.zero, size)
+			for y = 0, 47 do
+				for x = 0, 47 do
+					local i = (math.floor((y + 0.5) / 48 * size.Y) * size.X + math.floor((x + 0.5) / 48 * size.X)) * 4
+					if buffer.readu8(data, i + 3) > 100 then table.insert(list, Color3.fromRGB(buffer.readu8(data, i), buffer.readu8(data, i + 1), buffer.readu8(data, i + 2))) end
+				end
+			end
+		end)
+		wake()
+		pcall(function() image:Destroy() end)
+		if #list > 0 then pictures[id] = list end
+		return list
+	end
+	local function colorsOf(tool)
+		local bins, plain, total = {}, { 0, 0, 0, 0 }, 0
+		local function add(c, w)
+			local h, s, v = c:ToHSV()
+			local much = s * v * w
+			plain[1] += c.R * w plain[2] += c.G * w plain[3] += c.B * w plain[4] += w
+			if s < 0.2 or v < 0.12 then return end
+			local i = math.floor(h * 24 + 0.5) % 24
+			local b = bins[i] or { 0, 0, 0, 0 }
+			bins[i] = b
+			b[1] += c.R * much b[2] += c.G * much b[3] += c.B * much b[4] += much
+			total += much
+		end
+		local parts, sum, fx = {}, 0, {}
+		for _, d in tool:GetDescendants() do
+			if d:IsA("BasePart") and d.Transparency < 0.9 and d.Name ~= "bobber" and d.Name ~= "handle" then
+				local size = d.Size.Magnitude
+				table.insert(parts, { d, size })
+				sum += size
+			elseif (d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")) and d.Name ~= "AutoFishingParticles" then
+				table.insert(fx, d.Color.Keypoints[1].Value)
+				table.insert(fx, d.Color.Keypoints[#d.Color.Keypoints].Value)
+			end
+		end
+		table.sort(parts, function(a, b) return a[2] > b[2] end)
+		for i, e in parts do
+			local d, w = e[1], e[2] / sum
+			local id = d:IsA("MeshPart") and d.TextureID or ""
+			-- The six biggest parts are enough, small ones change little.
+			local list = i <= 6 and id ~= "" and picture(id) or {}
+			for _, c in list do add(c, w / #list) end
+			if #list == 0 and id == "" then add(d.Color, w) end
+		end
+		for _, c in fx do add(c, 0.35 / #fx) end
+		local function best(not_)
+			local top
+			for i, b in bins do
+				local gap = not_ and math.min((i - not_) % 24, (not_ - i) % 24)
+				if (not gap or gap >= 2) and (not top or b[4] > bins[top][4]) then top = i end
+			end
+			return top
+		end
+		local function bright(b)
+			local c = Color3.new(math.clamp(b[1] / b[4], 0, 1), math.clamp(b[2] / b[4], 0, 1), math.clamp(b[3] / b[4], 0, 1))
+			local h, s, v = c:ToHSV()
+			return Color3.fromHSV(h, s, math.max(v, 0.75))
+		end
+		local one = best()
+		if not one or total < 0.03 then
+			-- A rod without real color keeps its own grey.
+			local c = plain[4] > 0 and bright(plain) or Color3.fromRGB(190, 190, 200)
+			return c, c:Lerp(Color3.new(), 0.45)
+		end
+		local two = best(one)
+		local a = bright(bins[one])
+		return a, two and bins[two][4] > bins[one][4] * 0.15 and bright(bins[two]) or a:Lerp(Color3.new(), 0.45)
+	end
+	FX.colorsOf = colorsOf
+
 	local function aura(part, axis, long)
 		local a = { made = {}, axis = axis, long = long }
 		local function add(class, props)
@@ -1281,7 +1361,7 @@ do
 			return o
 		end
 		local function smoke(props)
-			props.Parent, props.Texture, props.LightEmission, props.LightInfluence = part, SMOKE, 0, 0
+			props.Parent, props.Texture, props.LightEmission, props.LightInfluence = part, SMOKE, 0.35, 0
 			props.SpreadAngle, props.Rotation = Vector2.new(180, 180), NumberRange.new(0, 360)
 			return add("ParticleEmitter", props)
 		end
@@ -1304,6 +1384,18 @@ do
 			a.ribbons[i] = { p = p, e = e, phase = (i - 1) * math.pi, k = (i - 1) * 0.5 }
 		end
 		return a
+	end
+	-- One stream takes the first color, the other the second, and the mist fades from one into the other.
+	local function tint(r, one, two)
+		local deep = Color3.new()
+		r.color = one:Lerp(Color3.new(1, 1, 1), 0.2)
+		r.motes.Color, r.trail.Color, r.light.Color = ColorSequence.new(r.color, two), ColorSequence.new(r.color, two), r.color
+		local a = r.aura
+		if not a then return end
+		a.core.Color = ColorSequence.new(one:Lerp(deep, 0.35), two:Lerp(deep, 0.5))
+		a.drift.Color = ColorSequence.new(one:Lerp(deep, 0.15), two:Lerp(deep, 0.35))
+		a.ribbons[1].e.Color = ColorSequence.new(one, one:Lerp(deep, 0.4))
+		a.ribbons[2].e.Color = ColorSequence.new(two, two:Lerp(deep, 0.4))
 	end
 	local function stir(a, dt)
 		local flare = FX.flare
@@ -1361,6 +1453,14 @@ do
 		rod = { tool = tool, color = color, tip = tip, motes = motes, trail = trail, light = light, best = best, ghost = ghost, made = { tip, mid, motes, trail, light, ghost }, rodfx = cfg.rodfx, aurafx = cfg.aurafx }
 		light.Enabled = cfg.rodfx
 		if cfg.aurafx then rod.aura = aura(ghost, axis, long) end
+		task.spawn(function()
+			wake()
+			local mine = rod
+			local ok, one, two = pcall(colorsOf, tool)
+			wake()
+			if ok and rod == mine and ghost.Parent then safe("rod color", tint, rod, one, two) end
+			if not ok then log("rod color:", tostring(one)) end
+		end)
 	end
 	FX.undress = undress
 
@@ -1493,32 +1593,6 @@ do
 		end)
 	end)
 
-	------------ small camera moves: a push on the cast, closer in the fight, a bump on the catch
-	local lens2, set
-	RunService:BindToRenderStep("FischVisualsCam", Enum.RenderPriority.Camera.Value + 5, function(dt)
-		local cam = workspace.CurrentCamera
-		if not cam then return end
-		safe("camera", function()
-			local use = active() and cfg.camfx and cam.CameraType == Enum.CameraType.Custom
-			local r = FX.now
-			push(fov, use and r and -5 or 0, dt)
-			shake = math.max(shake - dt * 1.6, use and r and not r.onbar and 0.16 or 0)
-			local base = set and math.abs(cam.FieldOfView - set) < 0.01 and lens2 or cam.FieldOfView
-			lens2 = base
-			if math.abs(fov.x) > 0.03 and use then
-				cam.FieldOfView = math.clamp(base + fov.x, 20, 110)
-				set = cam.FieldOfView
-			elseif set then
-				if math.abs(cam.FieldOfView - set) < 0.01 then cam.FieldOfView = base end
-				set = nil
-			end
-			if use and shake > 0.01 then
-				local t = os.clock() * 13
-				cam.CFrame *= CFrame.Angles(math.rad(math.noise(t, 3) * shake * 1.6), math.rad(math.noise(t, 9) * shake * 1.6), math.rad(math.noise(t, 5) * shake * 1.2))
-			end
-		end)
-	end)
-
 	------------ one loop that reads the rod and feeds all of the above
 	local spot0, look, pow = nil, 0, 0
 	on(RunService.RenderStepped, function(dt)
@@ -1542,10 +1616,8 @@ do
 			if state ~= was then
 				if was == 4 and state == 5 then
 					-- Thrown. A stronger cast pushes the view more.
-					if cfg.camfx then fov.v += 50 + 50 * math.clamp(pow / 100, 0, 1) end
 					if rod and cfg.rodfx then rod.motes:Emit(16) end
 				elseif state >= 7 and was < 7 and was > 0 then
-					if cfg.camfx then fov.v -= 60 shake = 0.5 end
 					if rod and cfg.rodfx then rod.motes:Emit(24) end
 				end
 				was = state
@@ -1589,7 +1661,6 @@ do
 		local rare = (item.Shiny or item.Sparkling or odds and odds > 0 and odds < 0.5) and true or false
 		FX.flare = { color = color, t = os.clock() }
 		if cfg.catchfx then safe("catch", FX.catch, item, info, perfect) end
-		if cfg.camfx then fov.v -= rare and 90 or 45 shake = rare and 1 or 0.45 end
 		if not at then return end
 		if cfg.castfx then
 			safe("cast", drops, at, color, 34, true)
@@ -1597,7 +1668,6 @@ do
 		end
 	end
 	function FX.rest()
-		pcall(function() RunService:UnbindFromRenderStep("FischVisualsCam") end)
 		wake()
 		local cam = workspace.CurrentCamera
 		if set and math.abs(cam.FieldOfView - set) < 0.01 then cam.FieldOfView = lens2 end
