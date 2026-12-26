@@ -109,6 +109,9 @@ local cfg = {
 	appraiseMax = 25000, -- C$ one auto appraise run spends at most
 	zoom = true,     -- scroll out past the game's camera limit
 	visuals = false, -- the realistic visuals, downloaded from GitHub
+	book = true,     -- the new Bestiary screen, downloaded from GitHub
+	dock = true,     -- the slim hotbar
+	mapPlayers = true, mapShops = true, mapFolk = true, mapFish = true, mapDocks = true, -- what the Map page shows
 	theme = "Childish", -- look of the menu, the names are in fisch_ui.lua
 	log = true,
 	key = "Home",
@@ -168,10 +171,9 @@ local UI = (function()
   sec:Input({ placeholder, value, callback })  callback(text) runs on every change
   sec:Card({ callback })  Set({ image, title, color, line1, line2, right })
   sec:Picks({ max, empty, callback })  clickable rows, Set({ { value, left, right, color, on } })
-  sec:Map({ regions = { { name, label, above, shift, x, z, w, d } }, callback, spot, draw })
-     callback(region) runs on a normal click, spot(region, x, z) on a click while zoomed.
+  sec:Map({ regions, sheet, sheets, picture, callback, spot })  a sea map you zoom and drag, see its comment
+     callback(region) runs on a click from far, spot(region, x, z) on a click from close.
      Mark(x, z) pins one spot, Mark() removes it.
-     draw(view, put, current) fills the zoomed image, view = { region, x, z, span, w, h }.
   sec:Themes({ value, callback })  a picture of every theme, a click changes the whole menu
   tab:Clear(sec) removes every section but one.
   ui:SetTheme(name)  UI.Themes lists the names
@@ -974,7 +976,7 @@ end
 
 -- Input runs on one loop with its own hit test. Under Orchard, GuiButton.Activated and
 -- MouseButton1 events get lost at times, so the loop also polls the button state each frame.
--- target = { obj, pad, press(x, y), move(x, y), hover(on) }. Later targets sit on top of earlier ones.
+-- target = { obj, pad, press(x, y), move(x, y), release(), hover(on) }. Later targets sit on top of earlier ones.
 -- target.always = true is for objects outside the window. They work while the menu is hidden, and the window covers them.
 function UI:_target(obj, press, move, pad)
 	local t = { obj = obj, press = press, move = move, pad = pad or 0, page = obj:FindFirstAncestorWhichIsA("ScrollingFrame") or false }
@@ -1032,7 +1034,9 @@ function UI:_input()
 		if not active and self.onWorld and not self:Covers(x, y) then self.onWorld(x, y) end
 	end
 	local function release(source)
+		local was = active
 		held, changedAt, active = false, os.clock(), nil
+		if was and was.release then was.release() end
 		self:_note("release " .. source)
 	end
 	self:_on(UIS.InputBegan, function(input)
@@ -1958,183 +1962,393 @@ function Section:Notes(opt)
 	end }
 end
 
--- Draws regions to scale from their world position. North (-Z) is up.
+-- One picture of the whole sea that you zoom with the wheel and drag with the mouse. North (-Z) is up.
+--   regions   { name, label, above, shift, x, z, w, d }
+--   sheet     { x, z, w, d } the world the overview picture shows, sheets[name] the same for the picture of a region
+--   picture(name)  returns the image of a region, or of "World". It runs on its own thread, so it can download first
+--   callback(r) a click on an island from far, spot(r, x, z) a click from close
+-- obj:Layer(id, icon, color, list) shows markers, { x, z, label, from, go }. from = the zoom that shows them, go = what a click does.
+-- obj:Chips({ { id, label, on, callback } }) puts switches for the layers under the map.
 function Section:Map(opt)
 	self:_wide()
-	local WIDTH, EDGE, TALL = INNER, 26, 440
-	local x0, x1, z0, z1 = math.huge, -math.huge, math.huge, -math.huge
-	for _, r in opt.regions do
-		x0, x1 = math.min(x0, r.x - r.w / 2), math.max(x1, r.x + r.w / 2)
-		z0, z1 = math.min(z0, r.z - r.d / 2), math.max(z1, r.z + r.d / 2)
-	end
-	local k = math.min((WIDTH - EDGE * 2) / (x1 - x0), (TALL - EDGE * 2) / (z1 - z0))
-	local ox = (WIDTH - (x1 - x0) * k) / 2
-	local height = math.ceil((z1 - z0) * k + EDGE * 2)
-	local function at(x, z) return ox + (x - x0) * k, EDGE + (z - z0) * k end
+	local ui, color, WIDTH, TALL = self.ui, self.tab.color, INNER, 470
+	local X0, Z0, WW, DD = opt.sheet.x, opt.sheet.z, opt.sheet.w, opt.sheet.d
+	local FIT = math.min(WIDTH / WW, TALL / DD)
+	local NEAR, MOST = 0.3, 5 -- pixels per stud. From NEAR on a click picks an exact spot
+	local obj = { hits = {}, layers = {}, s = FIT, x = X0 + WW / 2, z = Z0 + DD / 2 }
 
 	self.rows += 1
-	local sea = make("Frame", { Name = "Map", BackgroundColor3 = COLOR.sea, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, height), LayoutOrder = self.rows, Parent = self.card }, { corner(8) })
-	local obj = { hits = {} }
-	local world = make("Frame", { Name = "World", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = sea })
-	local sorted = table.clone(opt.regions)
-	table.sort(sorted, function(a, b) return a.w * a.d > b.w * b.d end) -- small islands go on top
-	for _, r in sorted do
-		local px, py = at(r.x, r.z)
-		local w, d = math.max(r.w * k * 0.8, 9), math.max(r.d * k * 0.8, 9)
-		local land = make("Frame", {
-			Name = r.name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(px, py), Size = UDim2.fromOffset(w, d),
-			BackgroundColor3 = COLOR.land, ZIndex = 2, Parent = world,
-		}, { make("UICorner", { CornerRadius = UDim.new(0.42, 0) }), make("UIStroke", { Color = COLOR.land, Transparency = 0.7, Thickness = 3 }) })
-		local label = r.label and text({
-			Text = r.label, TextSize = 14, FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Center, AnchorPoint = Vector2.new(0.5, r.above and 1 or 0),
-			Position = UDim2.fromOffset(px + (r.shift or 0), py + (d / 2 + 3) * (r.above and -1 or 1)), Size = UDim2.fromOffset(130, 15), ZIndex = 3, Parent = world,
-		})
-		local hit = make("TextButton", {
-			Name = "Hit", Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(px, py),
-			Size = UDim2.fromOffset(math.max(w + 6, 20), math.max(d + 6, 20)), ZIndex = 5, Parent = world,
-		})
-		obj.hits[r.name] = hit
-		local spot = self.ui:_target(hit, function() opt.callback(r) end)
-		spot.shown = function() return not obj.view end
-		spot.hover = function(on)
-			tween(land, 0.12, { BackgroundColor3 = on and COLOR.foam or COLOR.land })
-			if label then tween(label, 0.12, { TextColor3 = on and self.tab.color or COLOR.text }) end
-			if on then obj.hover, obj.last = r, r elseif obj.hover == r then obj.hover = nil end
-		end
-		table.insert(self.ui.index, { name = r.name, desc = "teleport to this island", obj = land, tab = self.tab, section = self.title })
+	-- The island pictures end in this blue, so the sea keeps it in every theme.
+	local SEA, EDGE, WHITE = Color3.fromRGB(12, 74, 112), Color3.fromRGB(8, 14, 34), Color3.new(1, 1, 1)
+	local sea = make("Frame", { Name = "Map", BackgroundColor3 = SEA, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, TALL), LayoutOrder = self.rows, Parent = self.card }, { corner(8) })
+	local canvas = make("Frame", { Name = "World", BackgroundTransparency = 1, Parent = sea })
+	obj.sea, obj.canvas = sea, canvas
+	local function at(x, z) return UDim2.fromScale((x - X0) / WW, (z - Z0) / DD) end
+	for i = math.ceil(X0 / 1000), (X0 + WW) // 1000 do
+		make("Frame", { BackgroundColor3 = WHITE, BackgroundTransparency = 0.93, Position = at(i * 1000, Z0), Size = UDim2.new(0, 1, 1, 0), Parent = canvas })
+	end
+	for i = math.ceil(Z0 / 1000), (Z0 + DD) // 1000 do
+		make("Frame", { BackgroundColor3 = WHITE, BackgroundTransparency = 0.93, Position = at(X0, i * 1000), Size = UDim2.new(1, 0, 0, 1), Parent = canvas })
 	end
 
-	-- Zoomed view. The image is drawn at half of its shown size and scaled up.
-	local IW, IH = 366, math.floor(366 * height / WIDTH)
-	local detail = make("ImageButton", { Name = "Detail", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false, Parent = sea }, { corner(8) })
-	local title = text({ TextSize = 18, FontFace = FONT.bold, Position = UDim2.fromOffset(14, 10), Size = UDim2.new(1, -28, 0, 20), ZIndex = 6, Parent = detail })
-	make("UIStroke", { Color = COLOR.base, Thickness = 1.5, Transparency = 0.3, Parent = title })
-	local dock = make("Frame", {
-		Name = "Dock", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(9, 9), BackgroundColor3 = COLOR.foam, Visible = false, ZIndex = 4, Parent = detail,
-	}, { corner(3), make("UIStroke", { Color = COLOR.base, Thickness = 2 }) })
-	local dockLabel = text({ Text = "Dock", TextSize = 13, FontFace = FONT.bold, Position = UDim2.fromOffset(14, -3), Size = UDim2.fromOffset(40, 15), ZIndex = 5, Parent = dock })
-	make("UIStroke", { Color = COLOR.base, Thickness = 1.5, Transparency = 0.3, Parent = dockLabel })
-	local image
-	local function toView(x, z)
-		local v = obj.view
-		local s = WIDTH / v.span
-		return WIDTH / 2 + (x - v.x) * s, height / 2 + (z - v.z) * s
+	-- Pictures load once, when they are first needed, and fade in.
+	local pictures = {}
+	local function show(name, box, z, after)
+		if pictures[name] then return end
+		pictures[name] = "loading"
+		task.spawn(function()
+			local ok, id = pcall(opt.picture, name)
+			wake()
+			if not ok or not id then
+				-- Another try later, so a lost connection does not leave a hole.
+				task.delay(10, function() pictures[name] = nil end)
+				return
+			end
+			local pic = make("ImageLabel", { Name = name, Image = id, ImageTransparency = 0.98, BackgroundTransparency = 1, Position = at(box.x, box.z), Size = UDim2.fromScale(box.w / WW, box.d / DD), ZIndex = z, Parent = canvas })
+			pictures[name] = pic
+			local t0 = os.clock()
+			-- The executor drops its rights at times, so a failed read just means another try.
+			local function loaded()
+				wake()
+				return pic.IsLoaded
+			end
+			while os.clock() - t0 < 6 do
+				local fine, done = pcall(loaded)
+				if fine and done or not fine and os.clock() - t0 > 1 then break end
+				task.wait()
+			end
+			wake()
+			tween(pic, 0.25, { ImageTransparency = 0 }, Enum.EasingStyle.Quad)
+			if after then after() end
+		end)
 	end
-	local function toWorld(mx, my)
-		local v, p, sz = obj.view, detail.AbsolutePosition, detail.AbsoluteSize
-		return v.x + ((mx - p.X) / sz.X - 0.5) * v.span, v.z + ((my - GuiService:GetGuiInset().Y - p.Y) / sz.Y - 0.5) * v.span * height / WIDTH
+
+	for _, r in opt.regions do
+		-- Plain land until the picture is there.
+		r.land = make("Frame", { Name = r.name, AnchorPoint = Vector2.new(0.5, 0.5), Position = at(r.x, r.z), Size = UDim2.fromScale(r.w * 0.7 / WW, r.d * 0.7 / DD), BackgroundColor3 = COLOR.land, Parent = canvas },
+			{ make("UICorner", { CornerRadius = UDim.new(0.42, 0) }) })
+		local pin = make("Frame", { Name = "Pin", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = at(r.x, r.z), Size = UDim2.fromScale(r.w / WW, r.d / DD), ZIndex = 5, Parent = canvas })
+		r.tag = text({ TextColor3 = WHITE, Text = r.label or r.name, TextSize = 14, FontFace = FONT.bold, TextXAlignment = Enum.TextXAlignment.Center, AnchorPoint = Vector2.new(0.5, r.above and 1 or 0),
+			Position = UDim2.new(0.5, r.shift or 0, r.above and 0.08 or 0.92, 0), Size = UDim2.fromOffset(150, 17), Visible = r.label ~= nil, ZIndex = 6, Parent = pin })
+		make("UIStroke", { Color = EDGE, Thickness = 2, Transparency = 0.25, Parent = r.tag })
+		obj.hits[r.name] = pin
+		table.insert(ui.index, { name = r.name, desc = "teleport to this island", obj = pin, tab = self.tab, section = self.title })
 	end
-	obj.toWorld = toWorld
-	local function full(r) return math.max(r.w, r.d * WIDTH / height) * 1.12 end
-	local function open(r, x, z, span)
-		if not image then
-			local ok, e = pcall(function()
-				image = game:GetService("AssetService"):CreateEditableImage({ Size = Vector2.new(IW, IH) })
-				detail.ImageContent = Content.fromObject(image)
-			end)
-			if not ok then return self.ui:Notify("Graft cannot draw the zoomed map", 3) end
+	ui:_alive(self.tab, function()
+		show("World", opt.sheet, 2, function()
+			for _, r in opt.regions do r.land.Visible = false end
+		end)
+	end)
+
+	-- Marks that keep their size while the map grows.
+	local function dot(size, color, z)
+		return make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(size, size), BackgroundColor3 = color, ZIndex = z, Parent = canvas }, { disc(), make("UIStroke", { Color = EDGE, Thickness = 2 }) })
+	end
+	function obj:Layer(id, sign, paint, list)
+		local layer = obj.layers[id]
+		if not layer then
+			layer = { marks = {}, on = true }
+			obj.layers[id] = layer
 		end
-		local v = { region = r, x = x, z = z, span = span, w = IW, h = IH, whole = span == full(r) }
-		obj.view = v
-		title.Text = r.name
-		world.Visible, detail.Visible = false, true
-		dock.Visible = false
-		if obj.dock and obj.dock[1] == r then obj:Dock(obj.dock[2], obj.dock[3]) end
-		obj.button.Text = "Zoom out"
-		-- Called with a dot, because Graft rejects the colon form on image objects.
-		local write = image.WritePixelsBuffer
-		local function put(px, py, w, h, pixels) write(image, Vector2.new(px, py), Vector2.new(w, h), pixels) end
-		task.spawn(opt.draw, v, put, function() return obj.view == v end)
+		layer.list = list
+		for i = 1, math.max(#list, #layer.marks) do
+			local m, d = layer.marks[i], list[i]
+			if d and not m then
+				local box = dot(22, paint, 8)
+				icon(sign, 14, COLOR.ink, UDim2.fromScale(0.5, 0.5), box).ZIndex = 8
+				local tag = text({ TextColor3 = WHITE, TextSize = 13, FontFace = FONT.medium, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1, 2), Size = UDim2.fromOffset(170, 16), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 8, Parent = box })
+				make("UIStroke", { Color = EDGE, Thickness = 2, Transparency = 0.2, Parent = tag })
+				m = { box = box, tag = tag }
+				layer.marks[i] = m
+			end
+			m.data = d
+			if d then
+				m.box.Position = at(d.x, d.z)
+				if m.tag.Text ~= d.label then m.tag.Text = d.label end
+			end
+		end
+		obj.stale = true
+	end
+	function obj:ShowLayer(id, on)
+		if obj.layers[id] then obj.layers[id].on = on end
+		obj.stale = true
+	end
+
+	local you = dot(12, COLOR.accent, 10)
+	local nose = make("Frame", { Name = "Nose", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(30, 30), ZIndex = 9, Parent = you })
+	make("Frame", { BackgroundColor3 = COLOR.accent, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.18), Size = UDim2.fromOffset(7, 7), Rotation = 45, ZIndex = 9, Parent = nose }, { make("UIStroke", { Color = EDGE, Thickness = 1.5 }) })
+	local ring = make("Frame", { Name = "Ring", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 9, Parent = you }, { disc() })
+	local pulse = make("UIStroke", { Color = COLOR.accent, Thickness = 2, Parent = ring })
+	local flag = dot(16, COLOR.foam, 11)
+	flag.Visible = false
+	icon("flag", 11, EDGE, UDim2.fromScale(0.5, 0.5), flag).ZIndex = 11
+
+	-- Frame of the map: north, a scale and the buttons.
+	local north = make("Frame", { Name = "North", BackgroundColor3 = COLOR.card, BackgroundTransparency = 0.15, Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(34, 34), ZIndex = 14, Parent = sea }, { disc(), edge() })
+	text({ Text = "N", FontFace = FONT.bold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 11), Size = UDim2.new(1, 0, 0, 18), ZIndex = 14, Parent = north })
+	make("Frame", { BackgroundColor3 = COLOR.accent, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(17, 8), Size = UDim2.fromOffset(6, 6), Rotation = 45, ZIndex = 14, Parent = north })
+	local bar = make("Frame", { Name = "Scale", BackgroundColor3 = WHITE, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, -12), Size = UDim2.fromOffset(100, 3), ZIndex = 14, Parent = sea }, { make("UIStroke", { Color = EDGE, Thickness = 1.5, Transparency = 0.3 }) })
+	local barText = text({ TextColor3 = WHITE, TextSize = 13, FontFace = FONT.bold, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 0, -3), Size = UDim2.fromOffset(120, 16), ZIndex = 14, Parent = bar })
+	make("UIStroke", { Color = EDGE, Thickness = 2, Transparency = 0.25, Parent = barText })
+
+	-- The card beside the mouse.
+	local card = make("Frame", { Name = "Card", BackgroundColor3 = COLOR.card, BackgroundTransparency = 0.05, Size = UDim2.fromOffset(200, 50), Visible = false, ZIndex = 20, Parent = sea }, { corner(9), edge() })
+	local cardTitle = text({ TextSize = 16, FontFace = FONT.bold, Position = UDim2.fromOffset(11, 6), Size = UDim2.new(1, -20, 0, 19), ZIndex = 20, Parent = card })
+	local cardLine = text({ TextSize = 14, TextColor3 = COLOR.sub, Position = UDim2.fromOffset(11, 26), Size = UDim2.new(1, -20, 0, 17), ZIndex = 20, Parent = card })
+
+	-- Camera. Everything on the canvas moves with two properties, so a zoom costs next to nothing.
+	local want, hold, fly, slide, last = FIT, nil, nil, nil, os.clock()
+	local function here()
+		local mx, my = ui.mouseAt()
+		local p, sz = sea.AbsolutePosition, sea.AbsoluteSize
+		return (mx - p.X) * WIDTH / sz.X, (my - GuiService:GetGuiInset().Y - p.Y) * TALL / sz.Y
+	end
+	local function toWorld(px, py) return obj.x + (px - WIDTH / 2) / obj.s, obj.z + (py - TALL / 2) / obj.s end
+	local function toView(x, z) return WIDTH / 2 + (x - obj.x) * obj.s, TALL / 2 + (z - obj.z) * obj.s end
+	obj.toWorld, obj.toView = toWorld, toView
+	local function keep()
+		local hw, hd = WIDTH / 2 / obj.s, TALL / 2 / obj.s
+		obj.x = WW <= hw * 2 and X0 + WW / 2 or math.clamp(obj.x, X0 + hw, X0 + WW - hw)
+		obj.z = DD <= hd * 2 and Z0 + DD / 2 or math.clamp(obj.z, Z0 + hd, Z0 + DD - hd)
+	end
+	local function regionAt(x, z, pad)
+		local best, score
+		for _, r in opt.regions do
+			local dx, dz = math.abs(x - r.x) - r.w / 2, math.abs(z - r.z) - r.d / 2
+			if dx < pad and dz < pad then
+				local d = (x - r.x) ^ 2 + (z - r.z) ^ 2
+				if not score or d < score then best, score = r, d end
+			end
+		end
+		return best
+	end
+
+	-- Moves to a place. The zoom and the way there end together.
+	function obj:Fly(x, z, s)
+		fly, hold, slide = { t = 0, x = obj.x, z = obj.z, s = obj.s, x1 = x, z1 = z, s1 = math.clamp(s, FIT, MOST) }, nil, nil
+		want = fly.s1
 	end
 	function obj:Zoom(r)
-		if r then return open(r, r.x, r.z, full(r)) end
-		obj.view = nil
-		world.Visible, detail.Visible = true, false
+		if not r then return obj:Fly(X0 + WW / 2, Z0 + DD / 2, FIT) end
+		obj:Fly(r.x, r.z, math.min(WIDTH / (r.w + 60), TALL / (r.d + 60)))
 	end
-	function obj:Dock(x, z)
-		obj.dock = { obj.view.region, x, z }
-		local px, py = toView(x, z)
-		dock.Position = UDim2.fromOffset(px, py)
-		dock.Visible = px > 4 and px < WIDTH - 4 and py > 4 and py < height - 4
+	function obj:Wheel(dir, px, py)
+		if not px then px, py = WIDTH / 2, TALL / 2 end
+		fly, slide = nil, nil
+		want = math.clamp(want * (dir > 0 and 1.45 or 1 / 1.45), FIT, MOST)
+		local x, z = toWorld(px, py)
+		hold = { x = x, z = z, px = px, py = py }
 	end
-	self.ui:_target(detail, function(mx, my)
-		local x, z = toWorld(mx, my)
-		opt.spot(obj.view.region, x, z)
-	end).shown = function() return obj.view ~= nil end
 
-	local wheelAt = 0
-	self.ui:_on(UIS.InputChanged, function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseWheel or os.clock() - wheelAt < 0.3 or not self.ui.window.Visible then return end
-		local mx, my = self.ui.mouseAt()
-		local t = self.ui:_hit(mx, my)
-		if not t then return end
-		obj:Wheel(input.Position.Z, t.obj, mx, my)
+	-- Pictures of the regions in view, the sharp ones only from close.
+	local function pull()
+		for _, r in opt.regions do
+			local box = opt.sheets[r.name]
+			if box and not pictures[r.name] and box.w * obj.s > 170 then
+				local px, py = toView(box.x + box.w / 2, box.z + box.d / 2)
+				if math.abs(px - WIDTH / 2) < (WIDTH + box.w * obj.s) / 2 and math.abs(py - TALL / 2) < (TALL + box.d * obj.s) / 2 then show(r.name, box, 3) end
+			end
+		end
+	end
+
+	local drawnAt
+	local function draw()
+		canvas.Position = UDim2.fromOffset(WIDTH / 2 - (obj.x - X0) * obj.s, TALL / 2 - (obj.z - Z0) * obj.s)
+		canvas.Size = UDim2.fromOffset(WW * obj.s, DD * obj.s)
+		pull()
+		if drawnAt and math.abs(obj.s / drawnAt - 1) < 0.02 and not obj.stale then return end
+		drawnAt, obj.stale = obj.s, false
+		for _, r in opt.regions do
+			local on = r.label ~= nil and obj.s < 1.2 or obj.s > 0.12 and obj.s < 1.2
+			if r.tag.Visible ~= on then r.tag.Visible = on end
+		end
+		for _, layer in obj.layers do
+			for _, m in layer.marks do
+				local d = m.data
+				local on = d ~= nil and layer.on and obj.s >= (d.from or 0)
+				if m.box.Visible ~= on then m.box.Visible = on end
+				local named = on and obj.s >= (d.named or 1)
+				if m.tag.Visible ~= named then m.tag.Visible = named end
+			end
+		end
+		for _, n in { 50, 100, 200, 500, 1000, 2000 } do
+			if n * obj.s > 60 or n == 2000 then
+				bar.Size = UDim2.fromOffset(n * obj.s, 3)
+				barText.Text = n .. " studs"
+				break
+			end
+		end
+	end
+
+	-- What the mouse is on: a marker first, then the island.
+	local over, grab
+	local lit
+	local function look()
+		local mark, region, x, z
+		if over and not (grab and grab.moved) then
+			local px, py = here()
+			x, z = toWorld(px, py)
+			local best = 15
+			for _, layer in obj.layers do
+				for _, m in layer.marks do
+					if m.data and m.box.Visible then
+						local mx, my = toView(m.data.x, m.data.z)
+						local d = math.sqrt((mx - px) ^ 2 + (my - py) ^ 2)
+						if d < best then best, mark = d, m.data end
+					end
+				end
+			end
+			region = regionAt(x, z, obj.s < NEAR and 8 / obj.s or 0)
+			if mark or region then
+				local you = obj.at
+				local tx, tz = mark and mark.x or obj.s < NEAR and region.x or x, mark and mark.z or obj.s < NEAR and region.z or z
+				local far = you and string.format("%d studs, ", math.sqrt((tx - you[1]) ^ 2 + (tz - you[2]) ^ 2)) or ""
+				local a = mark and mark.label or region.name
+				local b = far .. (mark and (mark.note or "click to go there") or obj.s < NEAR and "click for its dock" or "click to go here")
+				if cardTitle.Text ~= a then cardTitle.Text = a end
+				if cardLine.Text ~= b then
+					cardLine.Text = b
+					card.Size = UDim2.fromOffset(math.max(long(a, 16) * 1.25, long(b, 14) * 1.2) + 30, 50)
+				end
+				local w = card.Size.X.Offset
+				card.Position = UDim2.fromOffset(px + 18 + w > WIDTH - 6 and px - w - 12 or px + 18, math.clamp(py + 14, 6, TALL - 56))
+			end
+		end
+		card.Visible = mark ~= nil or region ~= nil
+		if lit ~= region then
+			if lit then tween(lit.tag, 0.12, { TextColor3 = COLOR.text }) end
+			if region then tween(region.tag, 0.12, { TextColor3 = color }) end
+			lit = region
+		end
+		obj.hover, obj.mark = region, mark
+		if region then obj.last = region end
+	end
+
+	ui:_alive(self.tab, function(t)
+		local now = os.clock()
+		local dt = math.min(now - last, 0.1)
+		last = now
+		if fly then
+			fly.t = math.min(fly.t + dt / 0.55, 1)
+			local e = 1 - (1 - fly.t) ^ 3
+			obj.s = fly.s * (fly.s1 / fly.s) ^ e
+			-- Slides in step with the zoom, so the target grows straight out of its place.
+			local a = fly.s1 / fly.s
+			local w = math.abs(a - 1) < 0.02 and e or (1 / fly.s - 1 / obj.s) / (1 / fly.s - 1 / fly.s1)
+			obj.x, obj.z = fly.x + (fly.x1 - fly.x) * w, fly.z + (fly.z1 - fly.z) * w
+			if fly.t == 1 then fly = nil end
+		elseif math.abs(want / obj.s - 1) > 0.001 then
+			obj.s *= (want / obj.s) ^ (1 - math.exp(-dt * 13))
+			if math.abs(want / obj.s - 1) <= 0.001 then obj.s = want end
+			if hold then obj.x, obj.z = hold.x - (hold.px - WIDTH / 2) / obj.s, hold.z - (hold.py - TALL / 2) / obj.s end
+		else
+			hold = nil
+		end
+		if slide then
+			obj.x -= slide[1] * dt / obj.s
+			obj.z -= slide[2] * dt / obj.s
+			local f = math.exp(-dt * 5)
+			slide = math.abs(slide[1]) + math.abs(slide[2]) > 8 and { slide[1] * f, slide[2] * f } or nil
+		end
+		keep()
+		if obj.stale or obj.s ~= obj.ds or obj.x ~= obj.dx or obj.z ~= obj.dz then
+			obj.ds, obj.dx, obj.dz = obj.s, obj.x, obj.z
+			draw()
+		end
+		local k = t * 0.7 % 1
+		ring.Size, pulse.Transparency = UDim2.fromOffset(12 + k * 30, 12 + k * 30), 0.2 + k * 0.8
+		look()
 	end)
-	-- Up goes in, twice as close each step. Down goes back out, then returns to the world map.
-	function obj:Wheel(dir, over, mx, my)
-		local v = obj.view
-		if not v then
-			if dir > 0 and obj.hover then wheelAt = os.clock() obj:Zoom(obj.hover) end
+
+	-- A press that moves drags the map, one that does not is a click.
+	local target = ui:_target(sea, function()
+		local px, py = here()
+		grab = { px = px, py = py, x = obj.x, z = obj.z, t = os.clock(), vx = 0, vy = 0, lx = px, ly = py }
+		fly, slide, hold, want = nil, nil, nil, obj.s
+	end, function()
+		if not grab then return end
+		local px, py = here()
+		if math.abs(px - grab.px) + math.abs(py - grab.py) > 5 then grab.moved = true end
+		if not grab.moved then return end
+		local dt = math.max(os.clock() - grab.t, 1 / 240)
+		grab.vx, grab.vy = grab.vx * 0.7 + (px - grab.lx) / dt * 0.3, grab.vy * 0.7 + (py - grab.ly) / dt * 0.3
+		grab.lx, grab.ly, grab.t = px, py, os.clock()
+		obj.x, obj.z = grab.x - (px - grab.px) / obj.s, grab.z - (py - grab.py) / obj.s
+	end)
+	target.release = function()
+		local g = grab
+		grab = nil
+		if not g then return end
+		if g.moved then
+			slide = { g.vx, g.vy }
 			return
 		end
-		if over ~= detail then return end
-		wheelAt = os.clock()
-		local r, most = v.region, full(v.region)
-		if dir > 0 then
-			local span = math.max(v.span / 2, 220)
-			if span == v.span then return end
-			local x, z = toWorld(mx, my)
-			open(r, x, z, span)
-		elseif v.span < most then
-			local span = math.min(v.span * 2, most)
-			local at = span == most and r or v
-			open(r, at.x, at.z, span)
-		else
-			obj:Zoom(nil)
+		look()
+		if obj.mark then
+			if obj.mark.go then obj.mark.go() else opt.spot(regionAt(obj.mark.x, obj.mark.z, 200) or obj.last, obj.mark.x, obj.mark.z) end
+		elseif obj.hover then
+			if obj.s < NEAR then return opt.callback(obj.hover) end
+			local x, z = toWorld(g.px, g.py)
+			opt.spot(obj.hover, x, z)
 		end
+	end
+	local page = self.tab.page
+	target.hover = function(on)
+		over = on
+		page.ScrollingEnabled = not on -- the wheel belongs to the map while the mouse is on it
+	end
+	ui:_on(UIS.InputChanged, function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseWheel or not over or ui.current ~= self.tab or not ui.window.Visible then return end
+		local dir = input.Position.Z
+		if dir < 0 and want <= FIT * 1.001 then
+			-- All the way out, so the page scrolls on.
+			page.CanvasPosition += Vector2.new(0, 70)
+			return
+		end
+		obj:Wheel(dir, here())
+	end)
+
+	for i, b in { { "plus-large", function() obj:Wheel(1) end }, { "minus", function() obj:Wheel(-1) end },
+		{ "person-standing", function() if obj.at then obj:Fly(obj.at[1], obj.at[2], math.max(obj.s, 0.8)) end end }, { "globe-simplified", function() obj:Zoom(nil) end } } do
+		local key = make("Frame", { Name = "Key", BackgroundColor3 = COLOR.card, BackgroundTransparency = 0.1, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -12 - (4 - i) * 40), Size = UDim2.fromOffset(34, 34), ZIndex = 14, Parent = sea }, { corner(9), edge() })
+		icon(b[1], 20, COLOR.text, UDim2.fromScale(0.5, 0.5), key).ZIndex = 14
+		ui:_target(key, b[2]).hover = function(on) tween(key, 0.12, { BackgroundColor3 = on and COLOR.raised or COLOR.card }) end
 	end
 
-	local you = make("Frame", {
-		Name = "You", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = COLOR.accent, ZIndex = 6, Parent = sea,
-	}, { corner(5), make("UIStroke", { Color = COLOR.foam, Thickness = 2 }) })
-	local flag = make("Frame", {
-		Name = "Mark", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = COLOR.foam, Visible = false, ZIndex = 5, Parent = sea,
-	}, { corner(6), make("UIStroke", { Color = COLOR.accent, Thickness = 3 }) })
 	-- Mark(x, z) pins one spot, Mark() removes it.
 	function obj:Mark(x, z)
-		obj.marked = x and { x, z } or nil
 		flag.Visible = x ~= nil
-		if not x then return end
-		local px, py = at(x, z)
-		if obj.view then px, py = toView(x, z) end
-		flag.Position = UDim2.fromOffset(math.clamp(px, 9, WIDTH - 9), math.clamp(py, 9, height - 9))
+		if x then flag.Position = at(math.clamp(x, X0, X0 + WW), math.clamp(z, Z0, Z0 + DD)) end
 	end
-	function obj:You(x, z)
-		if obj.marked then obj:Mark(obj.marked[1], obj.marked[2]) end
-		local px, py = at(x, z)
-		if obj.view then px, py = toView(x, z) end
-		you.Position = UDim2.fromOffset(math.clamp(px, 8, WIDTH - 8), math.clamp(py, 8, height - 8))
-		local near
-		for _, r in opt.regions do
-			local d = (r.x - x) ^ 2 + (r.z - z) ^ 2
-			if not near or d < near[1] then near = { d, r } end
-		end
-		obj.near = near and near[2]
-		local target = obj.last or obj.near
-		local label = obj.view and "Zoom out" or target and "Zoom to " .. (target.label or target.name) or "Zoom in"
-		if obj.button.Text ~= label then obj.button.Text = label end
+	-- turn = degrees from north, clockwise
+	function obj:You(x, z, turn)
+		obj.at = { x, z }
+		you.Position = at(math.clamp(x, X0, X0 + WW), math.clamp(z, Z0, Z0 + DD))
+		nose.Rotation = turn or 0
 	end
 
 	local row = self:_row({}, 0, 52)
-	local note = text({ Text = "", TextColor3 = COLOR.sub, TextSize = 15, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -198, 1, 0), Parent = row })
-	obj.button = self:_button(row, "Zoom in", 160)
-	self.ui:_target(obj.button, function()
-		if obj.view then obj:Zoom(nil) else
-			local r = obj.last or obj.near
-			if r then obj:Zoom(r) end
-		end
-	end, nil, 4)
+	local note = text({ Text = "", TextColor3 = COLOR.sub, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 0), Size = UDim2.new(0, 250, 1, 0), Parent = row })
 	function obj:Note(s) if note.Text ~= s then note.Text = s end end
+	function obj:Chips(list)
+		local x = 14
+		for _, c in list do
+			local w = #c[2] * 7.6 + 26
+			local on = c[3]
+			local chip = make("TextButton", { Name = "Chip", Text = c[2], FontFace = FONT.medium, TextSize = 15, TextColor3 = COLOR.sub, BackgroundColor3 = COLOR.raised, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, x, 0.5, 0), Size = UDim2.fromOffset(w, 32), Parent = row }, { corner(16) })
+			local function paint()
+				tween(chip, 0.12, { BackgroundColor3 = on and color or COLOR.raised, TextColor3 = on and COLOR.ink or COLOR.sub })
+				obj:ShowLayer(c[1], on)
+			end
+			ui:_target(chip, function()
+				on = not on
+				paint()
+				c[4](on)
+			end, nil, 4)
+			paint()
+			x += w + 8
+		end
+	end
 	return obj
 end
 
@@ -3760,95 +3974,193 @@ function A.travel(r, x, z)
 	return moved, why
 end
 
--- Draws a region from above, one loaded tile at a time, from the middle outwards.
-local TILE, SEA = 500, { 16, 47, 58 }
-local LIGHT = Vector3.new(-0.5, 0.75, -0.45).Unit
-local drawn = {} -- finished full views by region name
-local matColor = {}
-local function drawMap(v, put, current)
-	local r, w, h = v.region, v.w, v.h
-	local k = v.span / w -- studs per pixel
-	local x0, z0 = v.x - v.span / 2, v.z - k * h / 2
-	local whole = v.whole
-	local all = whole and drawn[r.name]
-	if all then
-		put(0, 0, w, h, all)
-	else
-		all = buffer.create(w * h * 4)
-		for i = 0, w * h - 1 do
-			buffer.writeu8(all, i * 4, SEA[1]) buffer.writeu8(all, i * 4 + 1, SEA[2]) buffer.writeu8(all, i * 4 + 2, SEA[3]) buffer.writeu8(all, i * 4 + 3, 255)
-		end
-		put(0, 0, w, h, all)
-		-- Only tiles that touch the region, the rest stays sea.
-		local tiles = {}
-		local px = math.ceil(TILE / k)
-		for ty = 0, h - 1, px do
-			for tx = 0, w - 1, px do
-				local tw, th = math.min(px, w - tx), math.min(px, h - ty)
-				local cx, cz = x0 + (tx + tw / 2) * k, z0 + (ty + th / 2) * k
-				if math.abs(cx - r.x) < (r.w + tw * k) / 2 + 60 and math.abs(cz - r.z) < (r.d + th * k) / 2 + 60 then
-					table.insert(tiles, { tx, ty, tw, th, cx, cz, (cx - v.x) ^ 2 + (cz - v.z) ^ 2 })
-				end
-			end
-		end
-		table.sort(tiles, function(a, b) return a[7] < b[7] end)
-		for _, t in tiles do
-			-- A closer view of a drawn region already has its ground, the sea floor included.
-			local ready = not whole and drawn[r.name] ~= nil
-			for _, o in ready and { { 0, 0 }, { -0.45, -0.45 }, { 0.45, 0.45 }, { -0.45, 0.45 }, { 0.45, -0.45 } } or {} do
-				if not workspace:Raycast(Vector3.new(t[5] + o[1] * t[3] * k, r.top, t[6] + o[2] * t[4] * k), Vector3.new(0, -r.top - 100, 0), groundParams) then ready = false end
-			end
-			if not ready then load(t[5], t[6]) end
-			if not current() or not A.alive then return end
-			local pixels = buffer.create(t[3] * t[4] * 4)
-			local from = os.clock()
-			for y = 0, t[4] - 1 do
-				local left
-				for x = 0, t[3] - 1 do
-					local hit = workspace:Raycast(Vector3.new(x0 + (t[1] + x + 0.5) * k, r.top, z0 + (t[2] + y + 0.5) * k), Vector3.new(0, 90 - r.top, 0), groundParams)
-					local R, G, B
-					local high = hit and hit.Position.Y or 0
-					if high < SHORE - 1 then
-						R, G, B = SEA[1], SEA[2], SEA[3]
-					else
-						local c
-						if hit.Instance == workspace.Terrain then
-							c = matColor[hit.Material]
-							if not c then
-								local ok, m = pcall(function() return workspace.Terrain:GetMaterialColor(hit.Material) end)
-								c = ok and m or Color3.new(0.6, 0.6, 0.6)
-								matColor[hit.Material] = c
-							end
-						else
-							c = hit.Instance.Color
-						end
-						local s = 0.62 + 0.5 * math.max(0, hit.Normal:Dot(LIGHT))
-						-- A drop from the pixel on the left reads as an edge.
-						if left and left - high > 5 then s *= 0.72 end
-						R, G, B = math.min(c.R * s, 1) * 255, math.min(c.G * s, 1) * 255, math.min(c.B * s, 1) * 255
-					end
-					left = high
-					local i = (y * t[3] + x) * 4
-					buffer.writeu8(pixels, i, R) buffer.writeu8(pixels, i + 1, G) buffer.writeu8(pixels, i + 2, B) buffer.writeu8(pixels, i + 3, 255)
-				end
-				buffer.copy(all, ((t[2] + y) * w + t[1]) * 4, pixels, y * t[3] * 4, t[3] * 4)
-				if os.clock() - from > 0.004 then
-					RunService.Heartbeat:Wait()
-					if not current() or not A.alive then return end
-					from = os.clock()
-				end
-			end
-			put(t[1], t[2], t[3], t[4], pixels)
-		end
-		if whole then drawn[r.name] = all end
+-- Pictures of the sea from above, made once from the real ground. x, z, w, d is the part of the world a picture shows.
+-- Each one downloads the first time you need it and stays in the fisch_map folder.
+--@map
+A.seaMap = {
+	sheets = {
+		["World"] = { file = "world-698b11.png", bytes = 644413, x = -4176.4, z = -2894.9, w = 10737.8, d = 6301.7 },
+		["Moosewood"] = { file = "moosewood-4bd99a.png", bytes = 739771, x = 72, z = -172.1, w = 890.4, d = 892.8 },
+		["Roslit"] = { file = "roslit-9c2d0b.png", bytes = 757237, x = -2311.6, z = -115.2, w = 1255.2, d = 1110.5 },
+		["Terrapin"] = { file = "terrapin-99d9ab.png", bytes = 863803, x = -469.7, z = 1447.1, w = 1054.9, d = 985.2 },
+		["Mushgrove"] = { file = "mushgrove-01126e.png", bytes = 486694, x = 2015.3, z = -1468, w = 1292.2, d = 1439 },
+		["Sunstone"] = { file = "sunstone-9310b1.png", bytes = 790244, x = -1522.8, z = -1564.9, w = 949.1, d = 799.1 },
+		["Everturn Forest"] = { file = "everturn-forest-57f6b3.png", bytes = 459730, x = 2199.3, z = -2834.9, w = 552, d = 640.8 },
+		["Snowcap"] = { file = "snowcap-0059c7.png", bytes = 758774, x = 2137.1, z = 1979.7, w = 1393.9, d = 1366 },
+		["Statue Of Sovereignty"] = { file = "statue-of-sovereignty-6478b6.png", bytes = 196468, x = -387.3, z = -1471, w = 709.8, d = 672.6 },
+		["Forsaken Shores"] = { file = "forsaken-shores-9f9a2d.png", bytes = 755013, x = -3812, z = 920.1, w = 1591.2, d = 1414.1 },
+		["Ancient Isle"] = { file = "ancient-isle-53cc0d.png", bytes = 696842, x = 5388.5, z = -463.7, w = 1108.6, d = 1605.1 },
+		["Castaway Cliffs"] = { file = "castaway-cliffs-674669.png", bytes = 879848, x = -49.6, z = -2456.9, w = 1019.1, d = 1036.4 },
+		["Lost Jungle"] = { file = "lost-jungle-06cce3.png", bytes = 1322796, x = -3235.6, z = -2550.3, w = 950.2, d = 882.4 },
+		["The Arch"] = { file = "the-arch-c4107c.png", bytes = 308746, x = 700, z = -1646.6, w = 765, d = 706.2 },
+		["The Laboratory"] = { file = "the-laboratory-5fb030.png", bytes = 145456, x = -2193.9, z = -734.3, w = 499.8, d = 445.2 },
+		["Grand Reef"] = { file = "grand-reef-d277ff.png", bytes = 486245, x = -4116.4, z = -36.6, w = 996.3, d = 1077.5 },
+		["Harvesters Spike"] = { file = "harvesters-spike-b514a6.png", bytes = 63151, x = -1493.4, z = 1383.1, w = 379.2, d = 373.8 },
+		["Birch Cay"] = { file = "birch-cay-53fa15.png", bytes = 197084, x = 1457.1, z = -2686.6, w = 567.6, d = 535.8 },
+		["Haddock Rock"] = { file = "haddock-rock-d78b3c.png", bytes = 87609, x = -839.7, z = -755.7, w = 568.8, d = 592.8 },
+		["Earmark Island"] = { file = "earmark-island-e38c39.png", bytes = 94972, x = 1013.9, z = 304.8, w = 437.4, d = 460.2 },
+	},
+	people = {
+		{ "Agaric", 2601, -729 },
+		{ "Alfredrickus", -1501, 769 },
+		{ "Analyst Archaeologist", 6086, 277 },
+		{ "Ancient Isle Angler", 5738, -52 },
+		{ "Ancient Shipwright", 6294, 889 },
+		{ "Ancient Skin Merchant", 6029, 266 },
+		{ "Appraiser", 453, 207 },
+		{ "Apprentice Archaeologist", 6088, 283 },
+		{ "Architect Brickshell", -1932, -433 },
+		{ "Ashe", -1710, 729 },
+		{ "Astronomer Vega", -1878, -414 },
+		{ "Axel", -971, -1067 },
+		{ "Bazaar Guard", 689, 323 },
+		{ "Brindle Oakshade", 2514, -2517 },
+		{ "Builder Archaeologist", 5551, -315 },
+		{ "Caleia", 979, -1231 },
+		{ "Callie", 378, 378 },
+		{ "Captain Ahab", 422, 300 },
+		{ "Captain Neptune", -3821, 580 },
+		{ "Carl", -2796, -1905 },
+		{ "Castaway Cliffs Shipwright", 706, -1691 },
+		{ "Chiseler", 6087, 295 },
+		{ "Chloe", -920, -1049 },
+		{ "Claudia", -8, -1066 },
+		{ "Cole", -21, -1136 },
+		{ "Construction Jim", -1938, -471 },
+		{ "Construction Lead", -944, -970 },
+		{ "Construction Sam", -1818, -522 },
+		{ "Construction Steel", -1999, -463 },
+		{ "Construction Worker", -932, -975 },
+		{ "Crazy Stylist", 663, 296 },
+		{ "Crew Architect", 622, 240 },
+		{ "Crew Herald", 604, 212 },
+		{ "Crew Overseer", 606, 232 },
+		{ "Daily Challenger", 625, 212 },
+		{ "Daily Shopkeeper", 224, 16 },
+		{ "Daisy", 562, 208 },
+		{ "Dave", 1078, -1225 },
+		{ "Dead Man Joe", -2949, 1625 },
+		{ "DevstringGoggobite", 5525, -277 },
+		{ "Diggity Dredge", 277, -2091 },
+		{ "Disco Dan", -1062, -937 },
+		{ "Doug", -1868, -602 },
+		{ "Drew", -36, -1105 },
+		{ "Everturn Shipwright", 2395, -2304 },
+		{ "Explorer", -2756, -2075 },
+		{ "Explorer Archaeologist", 5972, 237 },
+		{ "Forsaken Shipwright", -2674, 1830 },
+		{ "Forsaken Shores Angler", -2702, 1798 },
+		{ "Forsaken Skin Merchant", -2564, 1645 },
+		{ "Forsaken1", -3818, 574 },
+		{ "Forsaken2", -3815, 578 },
+		{ "Forsaken3", -3806, 572 },
+		{ "Furnisher", -980, -1001 },
+		{ "Gatherer Archaeologist", 6028, 299 },
+		{ "Grand Reef Shipwright", -3643, 773 },
+		{ "Harris", -3809, 567 },
+		{ "Henry", 484, 236 },
+		{ "Idle Fishing NPC 1", 72, 2139 },
+		{ "Idle Fishing NPC 2", -1779, 648 },
+		{ "Idle Fishing NPC 2.5", -1779, 653 },
+		{ "Idle Fishing NPC 3", -1429, 686 },
+		{ "Idle Fishing NPC Terrapin", -71, 2037 },
+		{ "Jack", -181, 1950 },
+		{ "Jack Marrow", -2830, 1517 },
+		{ "Jim", -2695, -2219 },
+		{ "John", -2890, -2078 },
+		{ "Jolly Zach", 319, -1835 },
+		{ "Joseph", -925, -1056 },
+		{ "Kenith", -1143, -1077 },
+		{ "Laboratory Shipwright", -1823, -437 },
+		{ "Lantern Keeper", -1763, 526 },
+		{ "Lost Jungle Shipwright", -2373, -2047 },
+		{ "LostJungleAngler", -2726, -2186 },
+		{ "Lucas", 449, 181 },
+		{ "Man Working On Rowboat", -1446, 702 },
+		{ "Marina", 68, -1041 },
+		{ "Marlon Friend", 358, 200 },
+		{ "Merlin", -950, -991 },
+		{ "Mermaid", -3552, 568 },
+		{ "Meteoriticist", 5922, 596 },
+		{ "Minish", -1322, 1541 },
+		{ "Moosewood Angler", 480, 302 },
+		{ "Moosewood Shipwright", 358, 258 },
+		{ "Moosewood Skin Merchant", 416, 189 },
+		{ "Mushgrove Guard", 2521, -891 },
+		{ "Mushgrove Shipwright", 2775, -622 },
+		{ "Mushgrove Skin Merchant", 2643, -708 },
+		{ "Oddie", -937, -923 },
+		{ "Old Man", -1430, 717 },
+		{ "Oliver", -2973, -2160 },
+		{ "Orc", -1848, 166 },
+		{ "Paul", 375, 322 },
+		{ "Phineas", 470, 278 },
+		{ "Quiet Synph", 566, 354 },
+		{ "Red Marlins", 432, -1785 },
+		{ "Rhea", -1038, -1116 },
+		{ "RoRed", -1922, 121 },
+		{ "Roslit Angler", -1513, 686 },
+		{ "Roslit Shipwright", -1452, 745 },
+		{ "Roslit Skin Merchant", -1626, 616 },
+		{ "Sangry", 632, -1862 },
+		{ "Sarah", -2673, -2022 },
+		{ "Snowcap Shipwright", 2944, 2398 },
+		{ "Snowcap Skin Merchant", 2652, 2538 },
+		{ "Sophisticated Glorp", -1717, 489 },
+		{ "Sprout", -2578, -2078 },
+		{ "Statue Shipwright", 23, -1007 },
+		{ "Sunstone Angler", -886, -1119 },
+		{ "Sunstone Shipwright", -945, -1116 },
+		{ "Terrapin Angler", -152, 1951 },
+		{ "Terrapin Shipwright", -228, 1915 },
+		{ "Thalor Virewood", 2396, -2444 },
+		{ "Thomas", -952, -923 },
+		{ "Todd", 495, 221 },
+		{ "Totem Carver", -1027, -936 },
+		{ "Trade Plaza Traveler", 354, 330 },
+		{ "Tyler", -2793, -1886 },
+		{ "Weekly Challenger", 629, 217 },
+		{ "Wilson", 2941, 2570 },
+		{ "Zoe", -2820, -1781 },
+	},
+	docks = {
+		{ "Moosewood", 301, 256 },
+		{ "Roslit", -2035, 520 },
+		{ "Terrapin", -253, 1856 },
+		{ "Mushgrove", 2810, -570 },
+		{ "Mushgrove", 2375, -740 },
+		{ "Sunstone", -930, -1098 },
+		{ "Everturn Forest", 2363, -2289 },
+		{ "Snowcap", 2569, 2476 },
+		{ "Snowcap", 2943, 2325 },
+		{ "Statue Of Sovereignty", 71, -999 },
+		{ "Forsaken Shores", -2448, 1507 },
+		{ "Ancient Isle", 6290, 235 },
+		{ "Ancient Isle", 5481, 535 },
+		{ "Ancient Isle", 5911, -91 },
+		{ "Castaway Cliffs", 633, -1652 },
+		{ "Lost Jungle", -2391, -1968 },
+		{ "The Laboratory", -1719, -480 },
+		{ "The Laboratory", -1935, -266 },
+		{ "Grand Reef", -3581, 413 },
+		{ "Grand Reef", -3775, 410 },
+		{ "Grand Reef", -3607, 769 },
+	},
+}
+--@end
+function A.mapPicture(name)
+	local sheet = A.seaMap.sheets[name]
+	if not sheet or not getcustomasset then return nil end
+	local path = "fisch_map/" .. sheet.file
+	local ok, old = pcall(readfile, path)
+	if not ok or #old ~= sheet.bytes then
+		local data = game:HttpGet("https://raw.githubusercontent.com/oxicodona612/Orchard-Scripts/main/fisch/map/" .. sheet.file)
+		if #data ~= sheet.bytes then error("the map picture of " .. name .. " is incomplete") end
+		pcall(makefolder, "fisch_map")
+		writefile(path, data)
 	end
-	local dock = r.dock or findDock(r)
-	r.dock = dock
-	if dock and current() then A.controls.map:Dock(dock.X, dock.Z) end
-	A.drawnAt = os.clock()
+	return getcustomasset(path)
 end
-
-A.drawMap = drawMap
 
 ---------------------------------------------------------------- inventory worth
 
@@ -6003,14 +6315,20 @@ local function showWorth()
 	local at, size = coins.AbsolutePosition - worthGui.AbsolutePosition, coins.AbsoluteSize
 	worthLabel.Size = UDim2.fromOffset(size.X, size.Y)
 	local edge = at.X + size.X - coins.TextBounds.X - size.Y * 0.6
-	worthLabel.Position = UDim2.fromOffset(edge, at.Y)
-	placeMints(zone, edge, at.Y)
+	-- When the line is long enough to reach the slim hotbar, it moves up above it.
+	local y = at.Y
+	local wide = (cfg.worth and worthLabel.TextBounds.X + size.Y * 0.4 or 0) + (cfg.sellButton and sellButton.AbsoluteSize.X or 0)
+	if A.dockRight and edge - wide < A.dockRight + 10 then y = math.min(y, A.dockTop - size.Y - 4) end
+	-- Up there it would cover the open inventory.
+	local covers = y ~= at.Y and A.dockState().inventory and A.dockState().inventory.Visible
+	worthLabel.Position = UDim2.fromOffset(edge, y)
+	placeMints(zone, edge, y)
 	worthLabel.Visible, sellButton.Visible = cfg.worth, cfg.sellButton
 	if cfg.worth then edge -= worthLabel.TextBounds.X + size.Y * 0.4 end
 	sellButton.TextSize = math.round(size.Y * 0.55)
 	sellButton.Size = UDim2.fromOffset(sellButton.TextBounds.X + size.Y * 0.5, size.Y * 0.8)
-	sellButton.Position = UDim2.fromOffset(edge, at.Y + size.Y / 2)
-	worthGui.Enabled = hud.Enabled and zone.Visible and coins.Visible
+	sellButton.Position = UDim2.fromOffset(edge, y + size.Y / 2)
+	worthGui.Enabled = hud.Enabled and zone.Visible and coins.Visible and not covers
 end
 
 ---------------------------------------------------------------- fish on the line
@@ -7541,6 +7859,7 @@ A.buildTour()
 function A.buildBestiary()
 	local tab = ui:Tab("Bestiary")
 	local Bestiary = require(RS.shared.modules.Bestiary)
+	A.bookSection = tab:Section("New Bestiary screen")
 	local top = tab:Section("This area")
 	A.controls.area = top:Toggle({ name = "Complete this area", desc = "Harpoons and fishes until nothing is missing. Face the water first", value = false, callback = function(v) A.hunt(v, true) end })
 	local found = top:Info({ name = "Found", value = "" })
@@ -7730,23 +8049,76 @@ A.buildBestiary()
 
 local mapTab = ui:Tab("Map")
 A.controls.map = mapTab:Section("First Sea"):Map({
-	regions = regions,
+	regions = regions, sheet = A.seaMap.sheets.World, sheets = A.seaMap.sheets,
 	callback = function(r) task.spawn(A.travel, r) end,
-	spot = function(r, x, z) task.spawn(A.travel, r, x, z) end,
-	draw = function(...)
-		local ok, e = pcall(drawMap, ...)
-		if not ok then log("map error", e) end
+	spot = function(r, x, z) if r then task.spawn(A.travel, r, x, z) end end,
+	picture = function(name)
+		local ok, id = pcall(A.mapPicture, name)
+		if not ok then log("map picture", id) end
+		return ok and id or nil
 	end,
 })
+do
+	local map = A.controls.map
+	local SHOPS = { "Shipwright", "Merchant", "Shopkeeper", "Shop", "Apprais", "Trader", "Vendor", "Marc", "Smith" }
+	local shops, folk, docks = {}, {}, {}
+	for _, p in A.seaMap.people do
+		local shop = false
+		for _, word in SHOPS do shop = shop or p[1]:find(word) ~= nil end
+		table.insert(shop and shops or folk, { label = p[1], x = p[2], z = p[3], from = shop and 0.22 or 0.45, named = shop and 0.6 or 1 })
+	end
+	for _, d in A.seaMap.docks do
+		for _, r in regions do
+			if r.name == d[1] then table.insert(docks, { label = "Dock", note = "the dock of " .. r.name, x = d[2], z = d[3], from = 0.22, named = 0.6, go = function() task.spawn(A.travel, r) end }) end
+		end
+	end
+	map:Layer("fish", "fish", Color3.fromRGB(80, 214, 235), {})
+	map:Layer("folk", "person-standing", Color3.fromRGB(196, 160, 255), folk)
+	map:Layer("shops", "shopping-cart", Color3.fromRGB(255, 204, 92), shops)
+	map:Layer("docks", "flag", Color3.fromRGB(246, 250, 255), docks)
+	map:Layer("chests", "gift-box", Color3.fromRGB(255, 128, 98), {})
+	map:Layer("players", "person-running", Color3.fromRGB(72, 220, 176), {})
+	map:Chips({
+		{ "players", "Players", cfg.mapPlayers, bind("mapPlayers") }, { "shops", "Shops", cfg.mapShops, bind("mapShops") }, { "folk", "Characters", cfg.mapFolk, bind("mapFolk") },
+		{ "fish", "Fish", cfg.mapFish, bind("mapFish") }, { "docks", "Docks", cfg.mapDocks, bind("mapDocks") },
+	})
+	-- What moves or comes and goes. Runs while the page is open.
+	local Pools = require(RS.shared.modules.library.fish.zones)
+	function A.drawMapMarks()
+		local list = {}
+		for _, p in Players:GetPlayers() do
+			local root = p ~= player and p.Character and p.Character.PrimaryPart
+			if root then table.insert(list, { label = p.DisplayName, x = root.Position.X, z = root.Position.Z, named = 0, go = function() task.spawn(A.toPlayer, p) end }) end
+		end
+		map:Layer("players", "person-running", nil, list)
+		local spots, seen = {}, {}
+		for _, z in workspace.zones.fishing:GetChildren() do
+			if z:IsA("BasePart") and Pools[z.Name] and Pools[z.Name].Pool and math.max(z.Size.X, z.Size.Z) < 900 then
+				local near = false
+				for _, q in seen[z.Name] or {} do near = near or (q - z.Position).Magnitude < 160 end
+				if not near then
+					seen[z.Name] = seen[z.Name] or {}
+					table.insert(seen[z.Name], z.Position)
+					table.insert(spots, { label = z.Name, note = #Pools[z.Name].Pool .. " kinds of fish", x = z.Position.X, z = z.Position.Z, from = 0.15, named = 0.6 })
+				end
+			end
+		end
+		map:Layer("fish", "fish", nil, spots)
+	end
+end
 A.controls.maps = mapTab:Section("Treasure maps, Jack Marrow repairs them"):Picks({ max = 8, empty = "None", callback = function(id) task.spawn(A.pickMap, id) end })
 task.spawn(function()
 	while A.alive do
 		if ui.current == mapTab then
 			local ok, maps = pcall(A.maps)
-			local rows = { { value = JACK, left = JACK, right = "Go there" } }
+			local rows, chests = { { value = JACK, left = JACK, right = "Go there" } }, {}
 			for i, m in ok and maps or {} do
 				table.insert(rows, { value = m.id, left = "Map " .. i, right = m.repaired and "Go to the chest" or "Needs repair" })
+				if m.repaired then table.insert(chests, { label = "Chest, map " .. i, x = m.x, z = m.z, named = 0.3, go = function() task.spawn(A.pickMap, m.id) end }) end
 			end
+			A.controls.map:Layer("chests", "gift-box", nil, chests)
+			local fine, why = pcall(A.drawMapMarks)
+			if not fine then log("map marks", why) end
 			A.controls.maps:Set(rows)
 		end
 		task.wait(1)
@@ -11133,6 +11505,64 @@ do
 	if cfg.visuals or running() then task.delay(1.5, function() if A.alive and (cfg.visuals or running()) then wake() start() end end) end
 end
 
+---------------------------------------------------------------- bestiary screen
+
+-- Its own script too. It opens in place of the game's screen when you take out the Bestiary item.
+do
+	local LINK = "https://raw.githubusercontent.com/oxicodona612/Orchard-Scripts/main/fisch/bestiary.lua"
+	local busy, mine = false, false
+	local function running()
+		local b = getgenv().FischBestiary
+		return b and b.alive and b or nil
+	end
+	local function start()
+		if busy or running() then return end
+		busy = true
+		task.spawn(function()
+			wake()
+			local ok, e = pcall(function()
+				local code = game:HttpGet(LINK)
+				wake()
+				local f, why = loadstring(code)
+				if not f then error(why, 0) end
+				for try = 1, 3 do
+					-- Turned off, or unloaded, in the meantime.
+					if not A.alive or not cfg.book or running() then return end
+					local good, bad = pcall(f)
+					wake()
+					if good then mine = true break end
+					log("bestiary, try " .. try .. ":", tostring(bad))
+					local half = running()
+					if half and half.unload then pcall(half.unload) end
+					getgenv().FischBestiary = nil
+					if try == 3 then error(bad, 0) end
+					task.wait(0.7)
+					wake()
+				end
+			end)
+			wake()
+			busy = false
+			if not A.alive then return A.stopBook() end
+			if not cfg.book then return A.stopBook(true) end
+			if not ok then
+				log("bestiary:", tostring(e))
+				ui:Notify("The Bestiary screen did not load, see the console", 5)
+			end
+		end)
+	end
+	-- all = also a copy you started by hand
+	function A.stopBook(all)
+		wake()
+		local b = running()
+		if b and (all or mine) then pcall(b.unload) end
+		mine = false
+	end
+	A.controls.book = A.bookSection:Toggle({ name = "New Bestiary screen", desc = "Take out the Bestiary item to open it. Off brings back the game's own", value = cfg.book, callback = bind("book", function(on)
+		if on then start() else A.stopBook(true) end
+	end) })
+	task.delay(2.5, function() if A.alive and cfg.book then wake() start() end end)
+end
+
 local stats = ui:Tab("Stats")
 local session = stats:Section("This session")
 local sCaught = session:Info({ name = "Caught", value = "0" })
@@ -11162,7 +11592,278 @@ do
 	end })
 	spot.shown = function() return sellButton ~= nil and worthGui.Enabled and sellButton.Visible end
 end
+---------------------------------------------------------------- slim dock
+
+-- Draws the hotbar as a slim row of icons. The game's own slots stay underneath, see-through and smaller,
+-- so keys, clicks and dragging from the inventory work as before.
+function A.buildDock()
+	local Backpack = require(RS.client.modules.ui.Backpack)
+	local UIS = game:GetService("UserInputService")
+	local TweenService = game:GetService("TweenService")
+	local SLOT, HIGH, INK, PALE = 48, 54, Color3.fromRGB(10, 28, 44), Color3.fromRGB(223, 233, 244)
+	local WHITE = Color3.new(1, 1, 1)
+	local D, broken = nil, 0
+
+	local function make(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in props do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function tween(o, t, goal) TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal):Play() end
+	local function round(o, r) make("UICorner", { CornerRadius = r or UDim.new(1, 0) }, o) end
+
+	-- Makes one thing of the game see-through and remembers how it was.
+	local function fade(o)
+		if D.was[o] then return end
+		local was = {}
+		if o:IsA("UIStroke") then
+			was.Enabled = o.Enabled
+			o.Enabled = false
+		elseif o.Name == "ItemName" then
+			-- Its colored edge shows even on see-through words.
+			was.Visible = o.Visible
+			o.Visible = false
+		elseif o:IsA("GuiObject") then
+			was.BackgroundTransparency = o.BackgroundTransparency
+			if o:IsA("ImageLabel") or o:IsA("ImageButton") then was.ImageTransparency = o.ImageTransparency end
+			if o:IsA("TextLabel") or o:IsA("TextButton") then was.TextTransparency = o.TextTransparency end
+			for k in was do o[k] = 1 end
+		else
+			return
+		end
+		D.was[o] = was
+	end
+	local function fadeSlot(b)
+		fade(b)
+		for _, o in b:GetDescendants() do fade(o) end
+	end
+	local function slots()
+		local list = {}
+		for _, b in D.hotbar:GetChildren() do
+			if b:IsA("ImageButton") and b:FindFirstChild("ItemName") then table.insert(list, b) end
+		end
+		-- The number in the corner is the key.
+		local function key(b)
+			local n = b:FindFirstChild("TextLabel")
+			return n and tonumber(n.Text) or 99
+		end
+		table.sort(list, function(a, b) return key(a) < key(b) end)
+		return list
+	end
+	local function color(b)
+		local c = b.ImageLabel.ImageColor3
+		local h, s, v = c:ToHSV()
+		if s < 0.12 then return PALE end
+		return Color3.fromHSV(h, math.min(s, 0.75), math.max(v, 0.95))
+	end
+	-- "Empyrean Peppermint Black Fairy" becomes Black Fairy, with its enchants as the note.
+	local function words(i, b)
+		local all = b.ItemName.ContentText
+		local stack = b:FindFirstChild("Stack")
+		local note = stack and stack.Visible and stack.Text or "key " .. i
+		local key = Backpack.getHotbarSlotKey(i)
+		local id = key and Backpack.getItemIdFromHotbarKey(key)
+		if id and #all > #id and all:sub(-#id) == id then return id, (all:sub(1, #all - #id):gsub("%s+$", "")) end
+		return all, note
+	end
+
+	local function build()
+		local pack = player.PlayerGui:FindFirstChild("backpack")
+		local hotbar = pack and pack:FindFirstChild("hotbar")
+		if not hotbar then return end
+		D = { pack = pack, hotbar = hotbar, inventory = pack:FindFirstChild("inventory"), was = {}, cells = {}, size = nil, scan = 0 }
+		local open = hotbar:FindFirstChild("Open", true)
+		D.open = open
+		local gui = make("ScreenGui", { Name = "FischDock", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = -5, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+		D.gui = gui
+		D.bar = make("Frame", { BackgroundColor3 = INK, BackgroundTransparency = 0.12, BorderSizePixel = 0, Size = UDim2.fromOffset(0, HIGH) }, gui)
+		round(D.bar)
+		make("UIStroke", { Color = Color3.fromRGB(62, 100, 132), Thickness = 1.5, Transparency = 0.25 }, D.bar)
+		D.pill = make("Frame", { BackgroundColor3 = PALE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0), Visible = false }, D.bar)
+		round(D.pill)
+		D.title = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(700, 24), RichText = true, TextSize = 19, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = PALE, Text = "", TextTransparency = 1 }, gui)
+		D.edge = make("UIStroke", { Thickness = 2, Transparency = 1, Color = Color3.fromRGB(8, 16, 26) }, D.title)
+		-- Opens the inventory, in place of the game's "Press G" words.
+		D.bag = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(32, 32), Text = "G", TextSize = 16, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = Color3.fromRGB(150, 178, 204) }, D.bar)
+		D.line = make("Frame", { BackgroundColor3 = Color3.fromRGB(62, 100, 132), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(1, 26) }, D.bar)
+		for i = 1, 9 do
+			local icon = make("ImageLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(30, 30), ZIndex = 3 }, D.bar)
+			local dot = make("Frame", { BackgroundColor3 = Color3.fromRGB(62, 100, 132), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6, 6), ZIndex = 2, Visible = false }, D.bar)
+			round(dot)
+			local count = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Size = UDim2.fromOffset(40, 14), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 13, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = WHITE, Text = "", ZIndex = 4 }, D.bar)
+			make("UIStroke", { Thickness = 1.5, Color = INK }, count)
+			D.cells[i] = { icon = icon, dot = dot, count = count, scale = make("UIScale", {}, icon) }
+		end
+		gui.Parent = gethui()
+	end
+
+	local function paint()
+		local now = os.clock()
+		local list = D.list
+		if now > D.scan or not list then
+			D.scan = now + 0.4
+			list = slots()
+			D.list = list
+			for _, b in list do fadeSlot(b) end
+			if D.open then
+				fade(D.open)
+				for _, o in D.open:GetDescendants() do fade(o) end
+				local pad = D.open.Parent and D.open.Parent:FindFirstChild("dpad")
+				if pad then fade(pad) end
+			end
+			if not D.size and list[1] then D.size = list[1].Size end
+		end
+		local shown = D.pack.Enabled and D.hotbar.Visible
+		D.gui.Enabled = shown
+		if not shown then return end
+
+		local want, mouse = UDim2.fromOffset(SLOT, SLOT), UIS:GetMouseLocation()
+		local base = D.gui.AbsolutePosition
+		local left, right, mid = math.huge, -math.huge, 0
+		local held, over
+		for i, b in list do
+			-- The game writes these three on every change of the hotbar.
+			if b.Size ~= want then b.Size = want end
+			if b.BackgroundTransparency ~= 1 then b.BackgroundTransparency = 1 end
+			if b.ImageLabel.ImageTransparency ~= 1 then b.ImageLabel.ImageTransparency = 1 end
+			if b.Visible then
+				local at, size = b.AbsolutePosition - base, b.AbsoluteSize
+				left, right, mid = math.min(left, at.X), math.max(right, at.X + size.X), at.Y + size.Y / 2
+				if b.ItemName.ContentText ~= "" then
+					if b.UIStroke.Color == WHITE then held = i end
+					if mouse.X >= at.X and mouse.X < at.X + size.X and math.abs(mouse.Y - mid) < SLOT / 2 then over = i end
+				end
+			end
+		end
+		if right < left then
+			D.gui.Enabled = false
+			return
+		end
+		local x0, wide = left - 8, right - left + 16 + 40
+		-- The letter sits on the right, so the bar starts where the game's slots start.
+		D.bar.Position, D.bar.Size = UDim2.fromOffset(x0, mid - HIGH / 2), UDim2.fromOffset(wide, HIGH)
+		D.line.Position, D.bag.Position = UDim2.fromOffset(right - x0 + 6, HIGH / 2), UDim2.fromOffset(wide - 23, HIGH / 2)
+		A.dockRight, A.dockTop = x0 + wide, mid - HIGH / 2
+		local onBag = mouse.X >= right + 6 and mouse.X < x0 + wide and math.abs(mouse.Y - mid) < HIGH / 2
+		D.onBag = onBag
+		D.bag.TextColor3 = onBag and WHITE or Color3.fromRGB(150, 178, 204)
+
+		for i, cell in D.cells do
+			local b = list[i]
+			local on = b and b.Visible
+			local full = on and b.ItemName.ContentText ~= ""
+			cell.icon.Visible, cell.dot.Visible = full or false, on and not full or false
+			local stack = full and b:FindFirstChild("Stack")
+			cell.count.Text = stack and stack.Visible and stack.Text or ""
+			if on then
+				local x = b.AbsolutePosition.X - base.X + b.AbsoluteSize.X / 2 - x0
+				cell.x = x
+				cell.icon.Position, cell.dot.Position = UDim2.fromOffset(x, HIGH / 2), UDim2.fromOffset(x, HIGH / 2)
+				cell.count.Position = UDim2.fromOffset(x + 21, HIGH - 6)
+				if cell.icon.Image ~= b.ImageLabel.Image then cell.icon.Image = b.ImageLabel.Image end
+				local state = (held == i and "held" or over == i and "over" or "rest") .. tostring(b.ImageLabel.ImageColor3)
+				if cell.state ~= state then
+					cell.state = state
+					tween(cell.icon, 0.2, { ImageColor3 = held == i and INK or color(b) })
+					tween(cell.scale, 0.2, { Scale = (held == i or over == i) and 1.15 or 1 })
+				end
+			end
+		end
+
+		-- The pill slides to the item in your hand.
+		if held then
+			local goal, c = UDim2.fromOffset(D.cells[held].x, HIGH / 2), color(list[held])
+			if not D.pill.Visible then
+				D.pill.Visible, D.pill.Position, D.pill.Size, D.pill.BackgroundColor3 = true, goal, UDim2.fromOffset(20, 20), c
+			end
+			if D.held ~= held or D.pillAt ~= goal or D.pillColor ~= c then
+				D.pillAt, D.pillColor = goal, c
+				tween(D.pill, 0.28, { Position = goal, Size = UDim2.fromOffset(46, 46), BackgroundColor3 = c })
+			end
+		elseif D.held then
+			D.pillAt = nil
+			tween(D.pill, 0.18, { Size = UDim2.fromOffset(0, 0) })
+			local mine = D
+			task.delay(0.2, function()
+				wake()
+				if D == mine and not D.held then D.pill.Visible = false end
+			end)
+		end
+		D.held = held
+
+		-- Name of the item under the mouse, or in your hand.
+		local tell = over or held
+		D.title.Position = UDim2.fromOffset((left + right) / 2, mid - HIGH / 2 - 5)
+		local text = ""
+		if onBag then
+			text = D.inventory and D.inventory.Visible and "Close inventory" or "Open inventory"
+		elseif tell then
+			local name, note = words(tell, list[tell])
+			name, note = name:gsub("&", "&amp;"):gsub("<", "&lt;"), note:gsub("&", "&amp;"):gsub("<", "&lt;")
+			text = string.format('<font color="#%s">%s</font>  <font size="15" color="#c4d4e4">%s</font>', color(list[tell]):ToHex(), name, note)
+		end
+		if text ~= D.text then
+			D.text = text
+			if text ~= "" then
+				D.title.Text = text
+				D.title.TextTransparency = 0.6
+			end
+			tween(D.title, 0.2, { TextTransparency = text == "" and 1 or 0 })
+			tween(D.edge, 0.2, { Transparency = text == "" and 1 or 0.2 })
+		end
+	end
+
+	function A.stopDock()
+		wake()
+		if not D then return end
+		local old = D
+		D, A.dockRight = nil, nil
+		old.gui:Destroy()
+		for o, was in old.was do
+			pcall(function() for k, v in was do o[k] = v end end)
+		end
+		for _, b in old.list or {} do
+			if old.size then pcall(function() b.Size = old.size end) end
+		end
+		pcall(Backpack.updateHotbarItems)
+	end
+	A.dockState = function() return D end
+
+	table.insert(conns, UIS.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 or not D or not D.onBag or not D.gui.Enabled then return end
+		wake()
+		local p = UIS:GetMouseLocation()
+		if ui.window.Visible and ui:Covers(p.X, p.Y) then return end
+		Backpack.toggleInventory()
+	end))
+	table.insert(conns, RunService.RenderStepped:Connect(function()
+		if not A.alive or not cfg.dock then
+			if D then A.stopDock() end
+			return
+		end
+		if os.clock() < broken then return end
+		wake()
+		local ok, e = pcall(function()
+			if not D or not D.hotbar.Parent then
+				A.stopDock()
+				build()
+			end
+			if D then paint() end
+		end)
+		if not ok then
+			-- Back to the game's own look, then another try.
+			A.dockError = e
+			log("dock:", tostring(e))
+			pcall(A.stopDock)
+			broken = os.clock() + 3
+		end
+	end))
+end
+A.buildDock()
+
 local screen = settings:Section("Screen")
+A.controls.dock = screen:Toggle({ name = "Slim hotbar", desc = "Icons in one bar, the name of your item above it", value = cfg.dock, callback = bind("dock") })
 A.controls.sellButton = screen:Toggle({ name = "Sell all button", desc = "Follows your Auto-sell Preferences, favourites stay", value = cfg.sellButton, callback = bind("sellButton", showWorth) })
 A.controls.worth = screen:Toggle({ name = "Inventory worth", desc = "Shows what your fish sell for, beside your money", value = cfg.worth, callback = bind("worth", showWorth) })
 A.controls.mintWorth = screen:Toggle({ name = "Peppermint worth", desc = "Shows about how many Peppermints your event fish are worth", value = cfg.mintWorth, callback = bind("mintWorth", showWorth) })
@@ -11194,15 +11895,9 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 	showWorth()
 	local root = player.Character and player.Character.PrimaryPart
 	if root and ui.window.Visible and ui.current == mapTab then
-		local map, r = A.controls.map, A.controls.map.hover
-		map:You(root.Position.X, root.Position.Z)
-		if map.view then
-			map:Note("Click a spot to go there")
-		elseif r then
-			map:Note(string.format("%s, %d studs", r.name, (Vector3.new(r.x, 0, r.z) - root.Position * Vector3.new(1, 0, 1)).Magnitude))
-		else
-			map:Note("Click a region for its dock")
-		end
+		local map, look = A.controls.map, root.CFrame.LookVector
+		map:You(root.Position.X, root.Position.Z, math.deg(math.atan2(look.X, -look.Z)))
+		map:Note("Wheel zooms, drag moves")
 	end
 	if A.selling then
 		ui:SetStatus("Selling", true)
@@ -11262,6 +11957,8 @@ function A.unload()
 	if A.stopZoom then A.stopZoom() end
 	if A.poison then A.poison.stop() end
 	if A.stopVisuals then pcall(A.stopVisuals) end
+	if A.stopBook then pcall(A.stopBook) end
+	if A.stopDock then pcall(A.stopDock) end
 	hideZones()
 	hideWorth()
 	A.hideHook()
