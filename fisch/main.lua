@@ -36,8 +36,6 @@
 ]]
 
 local G = getgenv()
-if G.FischAuto and G.FischAuto.unload then pcall(G.FischAuto.unload) end
-
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -51,6 +49,126 @@ local function wake()
 		setthreadidentity(8)
 	end
 end
+-- The loading screen. It is up before any of the heavy work, so a freeze never looks like a crash.
+-- It takes itself down when a step fails or hangs.
+do
+	local ink, line, sky = Color3.fromRGB(8, 20, 34), Color3.fromRGB(30, 58, 84), Color3.fromRGB(96, 196, 255)
+	local white, soft = Color3.fromRGB(244, 250, 255), Color3.fromRGB(150, 176, 202)
+	local L = { alive = true, born = os.clock(), rows = {}, conns = {} }
+	if G.FischLoader and G.FischLoader.drop then pcall(G.FischLoader.drop) end
+	G.FischLoader = L
+	wake()
+	local function make(class, props, parent)
+		local o = Instance.new(class)
+		if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+		for k, v in props do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function text(props, parent)
+		props.BackgroundTransparency, props.TextXAlignment = 1, props.TextXAlignment or Enum.TextXAlignment.Left
+		return make("TextLabel", props, parent)
+	end
+	local function round(o) make("UICorner", { CornerRadius = UDim.new(1, 0) }, o) end
+	local bold, plain = Font.fromEnum(Enum.Font.BuilderSansExtraBold), Font.fromEnum(Enum.Font.BuilderSansMedium)
+	function L.drop()
+		L.alive = false
+		for _, c in L.conns do c:Disconnect() end
+		if L.gui then L.gui:Destroy() end
+		if G.FischLoader == L then G.FischLoader = nil end
+	end
+	local ok = pcall(function()
+		L.gui = make("ScreenGui", { Name = "FischLoading", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 1000000, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+		L.page = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = white, Active = true, ClipsDescendants = true }, L.gui)
+		make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(14, 40, 66), ink) }, L.page)
+		-- Slow waves along the bottom.
+		local waves, COLS = {}, 96
+		for i, tint in { Color3.fromRGB(12, 38, 60), Color3.fromRGB(16, 52, 80), Color3.fromRGB(22, 70, 104) } do
+			waves[i] = {}
+			for k = 1, COLS do
+				waves[i][k] = make("Frame", { Size = UDim2.new(1 / COLS, 1, 0.5, 0), Position = UDim2.fromScale((k - 1) / COLS, 0.7 + i * 0.06), BackgroundColor3 = tint, ZIndex = 1 }, L.page)
+			end
+		end
+		local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.46), Size = UDim2.fromOffset(440, 270), BackgroundTransparency = 1, ZIndex = 2 }, L.page)
+		text({ Size = UDim2.new(1, 0, 0, 50), FontFace = bold, TextSize = 46, TextColor3 = white, Text = "Fisch Auto" }, box)
+		L.note = text({ Position = UDim2.fromOffset(0, 54), Size = UDim2.new(1, 0, 0, 24), FontFace = plain, TextSize = 19, TextColor3 = soft, Text = "Getting ready" }, box)
+		local track = make("Frame", { Position = UDim2.fromOffset(0, 98), Size = UDim2.new(1, 0, 0, 10), BackgroundColor3 = line }, box)
+		round(track)
+		L.bar = make("Frame", { Size = UDim2.new(0.04, 0, 1, 0), BackgroundColor3 = sky }, track)
+		round(L.bar)
+		for i, name in { "Menu", "Graphics", "Bestiary" } do
+			local y = 130 + (i - 1) * 32
+			local dot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(8, y + 12), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = line }, box)
+			round(dot)
+			L.rows[i] = {
+				dot = dot, name = text({ Position = UDim2.fromOffset(28, y), Size = UDim2.new(1, -28, 0, 24), FontFace = plain, TextSize = 19, TextColor3 = soft, Text = name }, box),
+				state = text({ Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 24), FontFace = plain, TextSize = 17, TextColor3 = soft, Text = "", TextXAlignment = Enum.TextXAlignment.Right }, box),
+			}
+		end
+		L.foot = text({ Position = UDim2.fromOffset(0, 240), Size = UDim2.new(1, 0, 0, 24), FontFace = plain, TextSize = 16, TextColor3 = soft, Text = "The game stands still for a few seconds. That is normal." }, box)
+		table.insert(L.conns, RunService.RenderStepped:Connect(function()
+			local t = os.clock()
+			pcall(function()
+				for i, row in waves do
+					for k, w in row do w.Position = UDim2.fromScale((k - 1) / COLS, 0.7 + i * 0.06 + math.sin(t * (0.5 + i * 0.15) + k * (0.05 + i * 0.012) + i * 2) * 0.016 + math.sin(t * 0.9 + k * 0.13 + i) * 0.005) end
+				end
+				local r = L.rows[L.at or 1]
+				if r then r.dot.Size = UDim2.fromOffset(13 + math.sin(t * 6) * 2, 13 + math.sin(t * 6) * 2) end
+			end)
+		end))
+		L.gui.Parent = gethui and gethui() or game:GetService("CoreGui")
+	end)
+	if not ok then L.drop() end
+
+	-- Step i begins. The steps before it are done.
+	function L.step(i, note)
+		if not L.alive then return end
+		wake()
+		L.at = i
+		pcall(function()
+			L.note.Text = note
+			for k, r in L.rows do
+				r.dot.Size = UDim2.fromOffset(12, 12)
+				r.dot.BackgroundColor3 = k <= i and sky or line
+				r.name.TextColor3 = k <= i and white or soft
+				r.state.Text = k < i and "Ready" or k == i and "Loading" or ""
+			end
+			TweenService:Create(L.bar, TweenInfo.new(0.35, Enum.EasingStyle.Quad), { Size = UDim2.fromScale(math.min((i - 0.4) / #L.rows, 1), 1) }):Play()
+		end)
+	end
+	-- Lets the screen draw the last change before the next heavy piece starts.
+	function L.draw(n)
+		for _ = 1, n or 3 do RunService.RenderStepped:Wait() end
+		wake()
+	end
+	-- Everything is in. The screen slides away.
+	function L.finish(note)
+		if not L.alive or L.ending then return end
+		L.ending = true
+		L.step(#L.rows + 1, note or "Ready")
+		task.wait(math.max(0.45, 1.2 - (os.clock() - L.born)))
+		wake()
+		pcall(function() TweenService:Create(L.page, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { Position = UDim2.fromScale(0, -1.02) }):Play() end)
+		task.wait(0.6)
+		wake()
+		L.drop()
+	end
+	-- A step that broke must never leave you behind this screen.
+	task.delay(8, function() if L.alive and not L.menu then L.finish("The menu did not load, see the console") end end)
+	task.delay(45, function() if L.alive then L.drop() end end)
+	if L.alive then
+		L.step(1, "Building the menu")
+		L.draw(4)
+	end
+end
+
+if G.FischAuto and G.FischAuto.unload then
+	-- Turning the visuals off and on again freezes the game for seconds, so they stay on while a new copy takes over.
+	G.FischSwap = true
+	pcall(G.FischAuto.unload)
+	G.FischSwap = nil
+end
+
 local Reel = require(RS.client.legacyControllers.ReelController)
 local Harpoon = require(RS.client.legacyControllers.HarpoonMinigameController)
 
@@ -2292,19 +2410,19 @@ function Section:Map(opt)
 			opt.spot(obj.hover, x, z)
 		end
 	end
-	local page = self.tab.page
+	local page, still = self.tab.page, nil
 	target.hover = function(on)
 		over = on
+		still = on and page.CanvasPosition or nil
 		page.ScrollingEnabled = not on -- the wheel belongs to the map while the mouse is on it
 	end
+	-- The executor drops that switch at times, so the page also gets put back.
+	ui:_on(page:GetPropertyChangedSignal("CanvasPosition"), function()
+		if over and still and page.CanvasPosition ~= still then page.CanvasPosition = still end
+	end)
 	ui:_on(UIS.InputChanged, function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseWheel or not over or ui.current ~= self.tab or not ui.window.Visible then return end
 		local dir = input.Position.Z
-		if dir < 0 and want <= FIT * 1.001 then
-			-- All the way out, so the page scrolls on.
-			page.CanvasPosition += Vector2.new(0, 70)
-			return
-		end
 		obj:Wheel(dir, here())
 	end)
 
@@ -3769,21 +3887,37 @@ local function groundAt(x, z, top)
 	return p + Vector3.new(0, 3.4, 0)
 end
 
--- The game's own timeout does not always end this call, so it runs on the side with a hard limit.
+-- The game often never answers this call, but the ground comes within a second. So this watches the parts arrive around the
+-- point and goes on as soon as they stop coming.
 local function streamAround(p, limit)
-	local done, t0 = false, os.clock()
+	local root = player.Character and player.Character.PrimaryPart
+	if root and (root.Position - p).Magnitude < 120 then return true end
+	local done, t0, last = false, os.clock(), nil
+	local flat = Vector3.new(1, 0, 1)
+	local watch = workspace.DescendantAdded:Connect(function(d)
+		if d:IsA("BasePart") and ((d.Position - p) * flat).Magnitude < 350 then last = os.clock() end
+	end)
 	task.spawn(function()
 		pcall(player.RequestStreamAroundAsync, player, p, limit)
 		done = true
 	end)
-	while not done and os.clock() - t0 < limit do task.wait(0.05) end
-	return done
+	while os.clock() - t0 < limit do
+		task.wait(0.03)
+		local now = os.clock()
+		if last then
+			if now - last > 0.2 and now - t0 > 0.35 then break end
+		elseif done and now - t0 > 0.35 or now - t0 > 1.2 then
+			break -- it was here already, or it is open water
+		end
+	end
+	watch:Disconnect()
+	return done or last ~= nil
 end
 
 local function load(x, z)
 	groundParams.FilterDescendantsInstances = { player.Character, workspace.zones }
 	streamAround(Vector3.new(x, 145, z), 5)
-	task.wait(0.2)
+	task.wait(0.05)
 end
 
 -- Best standing spot in rings around a point. cost(position, distance) picks between them.
@@ -3837,7 +3971,12 @@ A.findDock = findDock
 
 local function findSpot(r, x, z)
 	load(x, z)
-	return nearest(x, z, 30, 3, r.top, function(_, ring) return ring end), "picked spot"
+	local t0 = os.clock()
+	while true do
+		local p = nearest(x, z, 30, 3, r.top, function(_, ring) return ring end)
+		if p or os.clock() - t0 > 2 then return p, "picked spot" end
+		task.wait(0.2)
+	end
 end
 A.findSpot = findSpot
 
@@ -3935,6 +4074,35 @@ local function travelBlock(casting, hunting) -- casting = true lets you leave wh
 	return nil, char, hum
 end
 
+-- Puts you on a point. If its ground has not loaded yet, you hang still there until it has. False when it never came.
+local function land(char, spot)
+	local root = char.PrimaryPart
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char, workspace.zones }
+	params.RespectCanCollide = true
+	local function floor()
+		local hit = workspace:Raycast(spot, Vector3.new(0, -7, 0), params)
+		return hit and hit.Material ~= Enum.Material.Water
+	end
+	local at = CFrame.new(spot) * root.CFrame.Rotation
+	root.AssemblyLinearVelocity = Vector3.zero
+	if floor() then
+		char:PivotTo(at)
+		return true
+	end
+	root.Anchored = true
+	char:PivotTo(at)
+	local t0, ok = os.clock(), false
+	while A.alive and os.clock() - t0 < 8 and not ok do
+		task.wait()
+		ok = floor()
+	end
+	if ok then task.wait(0.1) end
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.Anchored = false
+	return ok
+end
+
 local notify -- set once the menu exists
 function A.travel(r, x, z)
 	if A.travelling then return false, "busy" end
@@ -3943,8 +4111,12 @@ function A.travel(r, x, z)
 		local block = travelBlock()
 		if block then return false, block end
 		local spot, source
+		local known = not x and A.seaMap.landings[r.name]
 		if x then
 			spot, source = findSpot(r, x, z)
+		elseif known then
+			-- The way to the dock was measured once, so there is nothing to look for.
+			spot, source = Vector3.new(known[1], known[2], known[3]), "saved dock"
 		else
 			spot, source = findDock(r)
 			if not spot then spot, source = findLanding(r) end
@@ -3957,12 +4129,21 @@ function A.travel(r, x, z)
 		if cfg.cast then A.controls.cast:Set(false) end
 		hum:UnequipTools()
 		task.wait()
-		local root = char.PrimaryPart
-		root.AssemblyLinearVelocity = Vector3.zero
-		char:PivotTo(CFrame.new(spot) * root.CFrame.Rotation)
+		local root, from = char.PrimaryPart, char:GetPivot()
+		if not land(char, spot) then
+			char:PivotTo(from)
+			return false, "The ground at " .. r.name .. " did not load, so you are back"
+		end
 		log(string.format("travel to %s, %s", r.name, source))
-		task.wait(2)
-		if (root.Position - spot).Magnitude > 60 then return false, "The game moved you back" end
+		-- The game can still pull you back a moment later.
+		A.trips = (A.trips or 0) + 1
+		local trip = A.trips
+		task.delay(1.2, function()
+			if A.alive and A.trips == trip and not A.travelling and root.Parent and (root.Position - from.Position).Magnitude < 30 and (spot - from.Position).Magnitude > 90 then
+				wake()
+				notify("The game moved you back")
+			end
+		end)
 		return true, r.name
 	end)
 	A.travelling = false
@@ -4001,127 +4182,149 @@ A.seaMap = {
 		["Earmark Island"] = { file = "earmark-island-e38c39.png", bytes = 94972, x = 1013.9, z = 304.8, w = 437.4, d = 460.2 },
 	},
 	people = {
-		{ "Agaric", 2601, -729 },
-		{ "Alfredrickus", -1501, 769 },
-		{ "Analyst Archaeologist", 6086, 277 },
-		{ "Ancient Isle Angler", 5738, -52 },
-		{ "Ancient Shipwright", 6294, 889 },
-		{ "Ancient Skin Merchant", 6029, 266 },
-		{ "Appraiser", 453, 207 },
-		{ "Apprentice Archaeologist", 6088, 283 },
-		{ "Architect Brickshell", -1932, -433 },
-		{ "Ashe", -1710, 729 },
-		{ "Astronomer Vega", -1878, -414 },
-		{ "Axel", -971, -1067 },
-		{ "Bazaar Guard", 689, 323 },
-		{ "Brindle Oakshade", 2514, -2517 },
-		{ "Builder Archaeologist", 5551, -315 },
-		{ "Caleia", 979, -1231 },
-		{ "Callie", 378, 378 },
-		{ "Captain Ahab", 422, 300 },
-		{ "Captain Neptune", -3821, 580 },
-		{ "Carl", -2796, -1905 },
-		{ "Castaway Cliffs Shipwright", 706, -1691 },
-		{ "Chiseler", 6087, 295 },
-		{ "Chloe", -920, -1049 },
-		{ "Claudia", -8, -1066 },
-		{ "Cole", -21, -1136 },
-		{ "Construction Jim", -1938, -471 },
-		{ "Construction Lead", -944, -970 },
-		{ "Construction Sam", -1818, -522 },
-		{ "Construction Steel", -1999, -463 },
-		{ "Construction Worker", -932, -975 },
-		{ "Crazy Stylist", 663, 296 },
-		{ "Crew Architect", 622, 240 },
-		{ "Crew Herald", 604, 212 },
-		{ "Crew Overseer", 606, 232 },
-		{ "Daily Challenger", 625, 212 },
-		{ "Daily Shopkeeper", 224, 16 },
-		{ "Daisy", 562, 208 },
-		{ "Dave", 1078, -1225 },
-		{ "Dead Man Joe", -2949, 1625 },
-		{ "DevstringGoggobite", 5525, -277 },
-		{ "Diggity Dredge", 277, -2091 },
-		{ "Disco Dan", -1062, -937 },
-		{ "Doug", -1868, -602 },
-		{ "Drew", -36, -1105 },
-		{ "Everturn Shipwright", 2395, -2304 },
-		{ "Explorer", -2756, -2075 },
-		{ "Explorer Archaeologist", 5972, 237 },
-		{ "Forsaken Shipwright", -2674, 1830 },
-		{ "Forsaken Shores Angler", -2702, 1798 },
-		{ "Forsaken Skin Merchant", -2564, 1645 },
-		{ "Forsaken1", -3818, 574 },
-		{ "Forsaken2", -3815, 578 },
-		{ "Forsaken3", -3806, 572 },
-		{ "Furnisher", -980, -1001 },
-		{ "Gatherer Archaeologist", 6028, 299 },
-		{ "Grand Reef Shipwright", -3643, 773 },
-		{ "Harris", -3809, 567 },
-		{ "Henry", 484, 236 },
-		{ "Idle Fishing NPC 1", 72, 2139 },
-		{ "Idle Fishing NPC 2", -1779, 648 },
-		{ "Idle Fishing NPC 2.5", -1779, 653 },
-		{ "Idle Fishing NPC 3", -1429, 686 },
-		{ "Idle Fishing NPC Terrapin", -71, 2037 },
-		{ "Jack", -181, 1950 },
-		{ "Jack Marrow", -2830, 1517 },
-		{ "Jim", -2695, -2219 },
-		{ "John", -2890, -2078 },
-		{ "Jolly Zach", 319, -1835 },
-		{ "Joseph", -925, -1056 },
-		{ "Kenith", -1143, -1077 },
-		{ "Laboratory Shipwright", -1823, -437 },
-		{ "Lantern Keeper", -1763, 526 },
-		{ "Lost Jungle Shipwright", -2373, -2047 },
-		{ "LostJungleAngler", -2726, -2186 },
-		{ "Lucas", 449, 181 },
-		{ "Man Working On Rowboat", -1446, 702 },
-		{ "Marina", 68, -1041 },
-		{ "Marlon Friend", 358, 200 },
-		{ "Merlin", -950, -991 },
-		{ "Mermaid", -3552, 568 },
-		{ "Meteoriticist", 5922, 596 },
-		{ "Minish", -1322, 1541 },
-		{ "Moosewood Angler", 480, 302 },
-		{ "Moosewood Shipwright", 358, 258 },
-		{ "Moosewood Skin Merchant", 416, 189 },
-		{ "Mushgrove Guard", 2521, -891 },
-		{ "Mushgrove Shipwright", 2775, -622 },
-		{ "Mushgrove Skin Merchant", 2643, -708 },
-		{ "Oddie", -937, -923 },
-		{ "Old Man", -1430, 717 },
-		{ "Oliver", -2973, -2160 },
-		{ "Orc", -1848, 166 },
-		{ "Paul", 375, 322 },
-		{ "Phineas", 470, 278 },
-		{ "Quiet Synph", 566, 354 },
-		{ "Red Marlins", 432, -1785 },
-		{ "Rhea", -1038, -1116 },
-		{ "RoRed", -1922, 121 },
-		{ "Roslit Angler", -1513, 686 },
-		{ "Roslit Shipwright", -1452, 745 },
-		{ "Roslit Skin Merchant", -1626, 616 },
-		{ "Sangry", 632, -1862 },
-		{ "Sarah", -2673, -2022 },
-		{ "Snowcap Shipwright", 2944, 2398 },
-		{ "Snowcap Skin Merchant", 2652, 2538 },
-		{ "Sophisticated Glorp", -1717, 489 },
-		{ "Sprout", -2578, -2078 },
-		{ "Statue Shipwright", 23, -1007 },
-		{ "Sunstone Angler", -886, -1119 },
-		{ "Sunstone Shipwright", -945, -1116 },
-		{ "Terrapin Angler", -152, 1951 },
-		{ "Terrapin Shipwright", -228, 1915 },
-		{ "Thalor Virewood", 2396, -2444 },
-		{ "Thomas", -952, -923 },
-		{ "Todd", 495, 221 },
-		{ "Totem Carver", -1027, -936 },
-		{ "Trade Plaza Traveler", 354, 330 },
-		{ "Tyler", -2793, -1886 },
-		{ "Weekly Challenger", 629, 217 },
-		{ "Wilson", 2941, 2570 },
-		{ "Zoe", -2820, -1781 },
+		{ "Agaric", 2601, -729, 132 },
+		{ "Alfredrickus", -1501, 769, 142 },
+		{ "Analyst Archaeologist", 6086, 277, 195 },
+		{ "Ancient Isle Angler", 5738, -52, 177 },
+		{ "Ancient Shipwright", 6294, 889, 134 },
+		{ "Ancient Skin Merchant", 6029, 266, 192 },
+		{ "Appraiser", 453, 207, 151 },
+		{ "Apprentice Archaeologist", 6088, 283, 195 },
+		{ "Architect Brickshell", -1932, -433, 222 },
+		{ "Ashe", -1710, 729, 150 },
+		{ "Astronomer Vega", -1878, -414, 222 },
+		{ "Axel", -971, -1067, 199 },
+		{ "Bazaar Guard", 689, 323, 135 },
+		{ "Brindle Oakshade", 2514, -2517, 129 },
+		{ "Builder Archaeologist", 5551, -315, 169 },
+		{ "Caleia", 979, -1231, 131 },
+		{ "Callie", 378, 378, 135 },
+		{ "Captain Ahab", 422, 300, 140 },
+		{ "Captain Neptune", -3821, 580, 131 },
+		{ "Carl", -2796, -1905, 160 },
+		{ "Castaway Cliffs Shipwright", 706, -1691, 134 },
+		{ "Chiseler", 6087, 295, 195 },
+		{ "Chloe", -920, -1049, 204 },
+		{ "Claudia", -8, -1066, 157 },
+		{ "Cole", -21, -1136, 136 },
+		{ "Construction Jim", -1938, -471, 222 },
+		{ "Construction Lead", -944, -970, 219 },
+		{ "Construction Sam", -1818, -522, 128 },
+		{ "Construction Steel", -1999, -463, 253 },
+		{ "Construction Worker", -932, -975, 241 },
+		{ "Crazy Stylist", 663, 296, 168 },
+		{ "Crew Architect", 622, 240, 164 },
+		{ "Crew Herald", 604, 212, 161 },
+		{ "Crew Overseer", 606, 232, 161 },
+		{ "Daily Challenger", 625, 212, 161 },
+		{ "Daily Shopkeeper", 224, 16, 139 },
+		{ "Daisy", 562, 208, 167 },
+		{ "Dave", 1078, -1225, 307 },
+		{ "Dead Man Joe", -2949, 1625, 182 },
+		{ "DevstringGoggobite", 5525, -277, 161 },
+		{ "Diggity Dredge", 277, -2091, 210 },
+		{ "Disco Dan", -1062, -937, 205 },
+		{ "Doug", -1868, -602, 225 },
+		{ "Drew", -36, -1105, 140 },
+		{ "Everturn Shipwright", 2395, -2304, 135 },
+		{ "Explorer", -2756, -2075, 157 },
+		{ "Explorer Archaeologist", 5972, 237, 259 },
+		{ "Forsaken Shipwright", -2674, 1830, 128 },
+		{ "Forsaken Shores Angler", -2702, 1798, 165 },
+		{ "Forsaken Skin Merchant", -2564, 1645, 146 },
+		{ "Forsaken1", -3818, 574, 134 },
+		{ "Forsaken2", -3815, 578, 134 },
+		{ "Forsaken3", -3806, 572, 136 },
+		{ "Furnisher", -980, -1001, 224 },
+		{ "Gatherer Archaeologist", 6028, 299, 195 },
+		{ "Grand Reef Shipwright", -3643, 773, 129 },
+		{ "Harris", -3809, 567, 133 },
+		{ "Henry", 484, 236, 152 },
+		{ "Idle Fishing NPC 1", 72, 2139, 133 },
+		{ "Idle Fishing NPC 2", -1779, 648, 148 },
+		{ "Idle Fishing NPC 2.5", -1779, 653, 148 },
+		{ "Idle Fishing NPC 3", -1429, 686, 133 },
+		{ "Idle Fishing NPC Terrapin", -71, 2037, 133 },
+		{ "Jack", -181, 1950, 146 },
+		{ "Jack Marrow", -2830, 1517, 211 },
+		{ "Jim", -2695, -2219, 219 },
+		{ "John", -2890, -2078, 253 },
+		{ "Jolly Zach", 319, -1835, 197 },
+		{ "Joseph", -925, -1056, 185 },
+		{ "Kenith", -1143, -1077, 135 },
+		{ "Laboratory Shipwright", -1823, -437, 131 },
+		{ "Lantern Keeper", -1763, 526, 130 },
+		{ "Lost Jungle Shipwright", -2373, -2047, 132 },
+		{ "LostJungleAngler", -2726, -2186, 226 },
+		{ "Lucas", 449, 181, 182 },
+		{ "Man Working On Rowboat", -1446, 702, 135 },
+		{ "Marina", 68, -1041, 159 },
+		{ "Marlon Friend", 358, 200, 132 },
+		{ "Merlin", -950, -991, 222 },
+		{ "Mermaid", -3552, 568, 130 },
+		{ "Meteoriticist", 5922, 596, 262 },
+		{ "Minish", -1322, 1541, 140 },
+		{ "Moosewood Angler", 480, 302, 151 },
+		{ "Moosewood Shipwright", 358, 258, 134 },
+		{ "Moosewood Skin Merchant", 416, 189, 132 },
+		{ "Mushgrove Guard", 2521, -891, 160 },
+		{ "Mushgrove Shipwright", 2775, -622, 143 },
+		{ "Mushgrove Skin Merchant", 2643, -708, 127 },
+		{ "Oddie", -937, -923, 199 },
+		{ "Old Man", -1430, 717, 131 },
+		{ "Oliver", -2973, -2160, 144 },
+		{ "Orc", -1848, 166, 166 },
+		{ "Paul", 375, 322, 134 },
+		{ "Phineas", 470, 278, 151 },
+		{ "Quiet Synph", 566, 354, 152 },
+		{ "Red Marlins", 432, -1785, 200 },
+		{ "Rhea", -1038, -1116, 203 },
+		{ "RoRed", -1922, 121, 260 },
+		{ "Roslit Angler", -1513, 686, 140 },
+		{ "Roslit Shipwright", -1452, 745, 133 },
+		{ "Roslit Skin Merchant", -1626, 616, 130 },
+		{ "Sangry", 632, -1862, 157 },
+		{ "Sarah", -2673, -2022, 144 },
+		{ "Snowcap Shipwright", 2944, 2398, 137 },
+		{ "Snowcap Skin Merchant", 2652, 2538, 138 },
+		{ "Sophisticated Glorp", -1717, 489, 155 },
+		{ "Sprout", -2578, -2078, 156 },
+		{ "Statue Shipwright", 23, -1007, 135 },
+		{ "Sunstone Angler", -886, -1119, 134 },
+		{ "Sunstone Shipwright", -945, -1116, 131 },
+		{ "Terrapin Angler", -152, 1951, 144 },
+		{ "Terrapin Shipwright", -228, 1915, 143 },
+		{ "Thalor Virewood", 2396, -2444, 146 },
+		{ "Thomas", -952, -923, 199 },
+		{ "Todd", 495, 221, 159 },
+		{ "Totem Carver", -1027, -936, 204 },
+		{ "Trade Plaza Traveler", 354, 330, 135 },
+		{ "Tyler", -2793, -1886, 160 },
+		{ "Weekly Challenger", 629, 217, 161 },
+		{ "Wilson", 2941, 2570, 281 },
+		{ "Zoe", -2820, -1781, 185 },
+	},
+	-- Where you arrive at each island, measured in the game.
+	landings = {
+		["Moosewood"] = { 316.8, 134.0, 218.2 },
+		["Roslit"] = { -2035.1, 142.6, 574.8 },
+		["Terrapin"] = { -248.2, 136.5, 1850.6 },
+		["Mushgrove"] = { 2790.5, 140.1, -626.3 },
+		["Sunstone"] = { -891.5, 134.0, -1110.8 },
+		["Everturn Forest"] = { 2338.7, 138.5, -2315.7 },
+		["Snowcap"] = { 2609.0, 142.2, 2475.6 },
+		["Statue Of Sovereignty"] = { 17.1, 135.4, -1011.1 },
+		["Forsaken Shores"] = { -2426.2, 133.9, 1449.7 },
+		["Ancient Isle"] = { 6260.5, 137.4, 261.7 },
+		["Castaway Cliffs"] = { 611.5, 132.7, -1702.3 },
+		["Lost Jungle"] = { -2378.6, 132.4, -2067.0 },
+		["The Arch"] = { 917.5, 149.4, -1293.5 },
+		["The Laboratory"] = { -1792.9, 134.3, -499.4 },
+		["Grand Reef"] = { -3565.6, 142.4, 466.4 },
+		["Harvesters Spike"] = { -1254.8, 138.1, 1554.2 },
+		["Birch Cay"] = { 1737.9, 143.4, -2435.2 },
+		["Haddock Rock"] = { -547.8, 155.0, -472.3 },
+		["Earmark Island"] = { 1232.6, 141.0, 534.9 },
 	},
 	docks = {
 		{ "Moosewood", 301, 256 },
@@ -4377,7 +4580,7 @@ function A.sellAll(look)
 						task.wait(0.1)
 						m = merchantNear(list[i])
 					end
-					task.wait(0.5)
+					task.wait(0.2)
 				end
 				local spot = m and standBy(m)
 				if spot then
@@ -5634,7 +5837,7 @@ function A.cave(name)
 		char:PivotTo(CFrame.new(zone.Position) * root.CFrame.Rotation)
 		local t0, seen = os.clock(), nil
 		while os.clock() - t0 < 20 and #bad < 4 and A.alive and hum.Health > 0 do
-			task.wait(0.5)
+			task.wait(0.2)
 			local p, from = look()
 			-- The same answer twice means the ground there has settled.
 			if not (p and seen and (p - seen).Magnitude < 1) then
@@ -5642,12 +5845,12 @@ function A.cave(name)
 				continue
 			end
 			char:PivotTo(CFrame.new(p) * root.CFrame.Rotation)
-			task.wait(0.3)
+			task.wait(0.1)
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.Anchored = false
 			-- Catches a fall and tries somewhere else.
 			local t1, fell = os.clock(), false
-			while os.clock() - t1 < 1.5 and not fell do
+			while os.clock() - t1 < 0.7 and not fell do
 				task.wait()
 				fell = root.Position.Y < p.Y - 8
 			end
@@ -5933,7 +6136,11 @@ function A.goFish(fish)
 			done = A.travel(at.region)
 		end
 		if not done then return end
-		task.wait(1)
+		local t0 = os.clock()
+		repeat
+			task.wait(0.15)
+			local now = A.whereTo(fish)
+		until now and now.zone or os.clock() - t0 > 3
 	end
 end
 
@@ -5982,25 +6189,24 @@ function A.toPoint(point, label, exact)
 	local ok, e = pcall(function()
 		if cfg.cast then A.controls.cast:Set(false) end
 		hum:UnequipTools()
-		streamAround(point, 3)
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.Anchored = true
 		local hold = CFrame.new(point + Vector3.new(0, 5, 0)) * root.CFrame.Rotation
 		char:PivotTo(hold)
 		local t0, seen = os.clock(), nil
 		while os.clock() - t0 < 15 and #bad < 4 and A.alive and hum.Health > 0 do
-			task.wait(0.4)
+			task.wait(0.15)
 			local p, target = look()
 			if not (p and seen and (p - seen).Magnitude < 1) then
 				seen = p
 				continue
 			end
 			char:PivotTo(CFrame.lookAt(p, Vector3.new(target.X, p.Y, target.Z)))
-			task.wait(0.3)
+			task.wait(0.1)
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.Anchored = false
 			local t1, fell = os.clock(), false
-			while os.clock() - t1 < 1.2 and not fell do
+			while os.clock() - t1 < 0.6 and not fell do
 				task.wait()
 				fell = root.Position.Y < p.Y - 8
 			end
@@ -6146,13 +6352,12 @@ function A.toPlayer(p)
 	local ok, e = pcall(function()
 		if cfg.cast then A.controls.cast:Set(false) end
 		hum:UnequipTools()
-		streamAround(other.Position, 3)
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.Anchored = true
 		local t0 = os.clock()
 		while os.clock() - t0 < 10 and A.alive and hum.Health > 0 and rootOf(p) == other do
 			char:PivotTo(CFrame.new(other.Position + Vector3.new(0, 7, 0)) * root.CFrame.Rotation)
-			task.wait(0.4)
+			task.wait(0.15)
 			if rootOf(p) ~= other then break end
 			local at = other.Position
 			if A.barred(at, start.Position) then break end
@@ -6166,7 +6371,7 @@ function A.toPlayer(p)
 				char:PivotTo(CFrame.lookAt(spot, Vector3.new(at.X, spot.Y, at.Z)))
 				root.Anchored = false
 				root.AssemblyLinearVelocity = other.AssemblyLinearVelocity
-				task.wait(1)
+				task.wait(0.5)
 				local now = rootOf(p)
 				if hum.Health > 0 and (root.Position.Y > spot.Y - 8 or now and (root.Position - now.Position).Magnitude < 40) then
 					how = kind
@@ -6245,8 +6450,9 @@ local function placeMints(zone, edge, y)
 		A.mintLabel = label
 	end
 	local n = A.mints or 0
-	-- The unit stands in the game's count beside it. The full text would cover the hotbar.
-	label.Text = "Inventory ~" .. commas(n) .. (count.Visible and "" or " Peppermints")
+	-- What your event fish would add. The unit stands in the game's count beside it.
+	label.Text = "+~" .. commas(n) .. (count.Visible and "" or " Peppermints")
+	label.TextScaled, label.TextSize = false, 17
 	local at, size = count.AbsolutePosition - worthGui.AbsolutePosition, count.AbsoluteSize
 	label.Size = UDim2.fromOffset(size.X, size.Y)
 	if count.Visible then
@@ -6280,54 +6486,50 @@ local function showWorth()
 		worthGui.Name = "FischWorth"
 		worthGui.IgnoreGuiInset = true
 		worthGui.ResetOnSpawn = false
-		worthLabel = coins:Clone()
-		for _, c in worthLabel:GetChildren() do
-			if not c:IsA("UIStroke") then c:Destroy() end
+		local function make(class, props, parent)
+			local o = Instance.new(class)
+			for k, v in props do o[k] = v end
+			o.Parent = parent
+			return o
 		end
-		worthLabel.AnchorPoint = Vector2.new(1, 0)
-		worthLabel.Parent = worthGui
-		sellButton = Instance.new("TextButton")
-		sellButton.AutoButtonColor, sellButton.AnchorPoint = false, Vector2.new(1, 0.5)
-		sellButton.BackgroundColor3, sellButton.BackgroundTransparency, sellButton.BorderSizePixel = Color3.new(0, 0, 0), 0.45, 0
-		sellButton.FontFace, sellButton.TextColor3 = coins.FontFace, coins.TextColor3
-		local round, edge = Instance.new("UICorner"), Instance.new("UIStroke")
-		round.CornerRadius = UDim.new(0, 8)
-		round.Parent = sellButton
-		edge.ApplyStrokeMode, edge.Color, edge.Transparency = Enum.ApplyStrokeMode.Border, coins.TextColor3, 0.6
-		edge.Parent = sellButton
-		sellButton.Parent = worthGui
+		-- One small pill: what your bag sells for, and the button that sells it.
+		local ink, line, face = Color3.fromRGB(10, 28, 44), Color3.fromRGB(62, 100, 132), Font.fromEnum(Enum.Font.BuilderSansBold)
+		A.worthBox = make("Frame", { Name = "Bag", AnchorPoint = Vector2.new(1, 0.5), BackgroundColor3 = ink, BackgroundTransparency = 0.12, BorderSizePixel = 0 }, worthGui)
+		make("UICorner", { CornerRadius = UDim.new(1, 0) }, A.worthBox)
+		make("UIStroke", { Color = line, Thickness = 1.5, Transparency = 0.25 }, A.worthBox)
+		worthLabel = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), RichText = true, FontFace = face, TextSize = 17, TextColor3 = Color3.fromRGB(255, 240, 190), TextXAlignment = Enum.TextXAlignment.Left }, A.worthBox)
+		sellButton = make("TextButton", { AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), BackgroundColor3 = line, BorderSizePixel = 0, FontFace = face, TextSize = 16, TextColor3 = Color3.new(1, 1, 1) }, A.worthBox)
+		make("UICorner", { CornerRadius = UDim.new(1, 0) }, sellButton)
 		A.sellButton = sellButton
 		worthGui.Parent = gethui()
 		nextWorth = 0
 	end
+	local function short(n) return n >= 1e6 and string.format("%.2fM", n / 1e6) or n >= 1e4 and string.format("%.1fK", n / 1e3) or commas(n) end
 	if os.clock() >= nextWorth then
 		nextWorth = os.clock() + 0.5
 		local all, _, kept = inventoryWorth()
-		local function short(n) return n >= 1e6 and string.format("%.2fM", n / 1e6) or commas(n) end
-		-- First what sells, without favorites and the rarities you turned off, then everything.
-		worthLabel.Text = kept > 0 and "Inventory " .. short(all - kept) .. " C$ of " .. short(all) .. " C$" or "Inventory " .. commas(all) .. " C$"
+		-- Only what really sells, without favorites and the rarities you turned off.
+		worthLabel.Text = '<font color="#9fb6cf">Bag</font>  ' .. short(all - kept) .. " C$"
 		A.mints = cfg.mintWorth and A.mintWorth() or 0
 	end
 	local sure = os.clock() < sureUntil
-	sellButton.Text = A.selling and "Selling" or sure and "Sell " .. commas((inventoryWorth(true))) .. " C$?" or "Sell all"
-	sellButton.BackgroundColor3 = sure and Color3.fromRGB(150, 60, 35) or Color3.new(0, 0, 0)
+	sellButton.Text = A.selling and "Selling" or sure and "Sell for " .. short((inventoryWorth(true))) .. "?" or "Sell all"
+	sellButton.BackgroundColor3 = sure and Color3.fromRGB(190, 84, 40) or Color3.fromRGB(48, 84, 116)
+	local TALL = 32
+	local words, press = cfg.worth and worthLabel.TextBounds.X or 0, cfg.sellButton and sellButton.TextBounds.X + 24 or 0
+	local wide = words + press + (cfg.worth and 28 or 8) - (cfg.worth and cfg.sellButton and 2 or 0)
+	worthLabel.Size, sellButton.Size = UDim2.fromOffset(words + 4, TALL), UDim2.fromOffset(press, TALL - 8)
+	A.worthBox.Size = UDim2.fromOffset(wide, TALL)
 	-- The money text is right aligned, so its left end moves with the amount.
 	local at, size = coins.AbsolutePosition - worthGui.AbsolutePosition, coins.AbsoluteSize
-	worthLabel.Size = UDim2.fromOffset(size.X, size.Y)
-	local edge = at.X + size.X - coins.TextBounds.X - size.Y * 0.6
-	-- When the line is long enough to reach the slim hotbar, it moves up above it.
-	local y = at.Y
-	local wide = (cfg.worth and worthLabel.TextBounds.X + size.Y * 0.4 or 0) + (cfg.sellButton and sellButton.AbsoluteSize.X or 0)
+	local edge, y = at.X + size.X - coins.TextBounds.X - 16, at.Y
+	-- On a small screen it moves up above the slim hotbar.
 	if A.dockRight and edge - wide < A.dockRight + 10 then y = math.min(y, A.dockTop - size.Y - 4) end
 	-- Up there it would cover the open inventory.
 	local covers = y ~= at.Y and A.dockState().inventory and A.dockState().inventory.Visible
-	worthLabel.Position = UDim2.fromOffset(edge, y)
+	A.worthBox.Position = UDim2.fromOffset(edge, y + size.Y / 2)
 	placeMints(zone, edge, y)
-	worthLabel.Visible, sellButton.Visible = cfg.worth, cfg.sellButton
-	if cfg.worth then edge -= worthLabel.TextBounds.X + size.Y * 0.4 end
-	sellButton.TextSize = math.round(size.Y * 0.55)
-	sellButton.Size = UDim2.fromOffset(sellButton.TextBounds.X + size.Y * 0.5, size.Y * 0.8)
-	sellButton.Position = UDim2.fromOffset(edge, y + size.Y / 2)
+	worthLabel.Visible, sellButton.Visible, A.worthBox.Visible = cfg.worth, cfg.sellButton, cfg.worth or cfg.sellButton
 	worthGui.Enabled = hud.Enabled and zone.Visible and coins.Visible and not covers
 end
 
@@ -8065,7 +8267,15 @@ do
 	for _, p in A.seaMap.people do
 		local shop = false
 		for _, word in SHOPS do shop = shop or p[1]:find(word) ~= nil end
-		table.insert(shop and shops or folk, { label = p[1], x = p[2], z = p[3], from = shop and 0.22 or 0.45, named = shop and 0.6 or 1 })
+		table.insert(shop and shops or folk, { label = p[1], x = p[2], z = p[3], from = shop and 0.22 or 0.45, named = shop and 0.6 or 1, go = function()
+			local point, t0 = Vector3.new(p[2], p[4], p[3]), os.clock()
+			if A.barred(point) then return notify("The game guards that area") end
+			-- They stand where they stood when the map was made, or where the game shows them now.
+			task.spawn(A.toPoint, point, p[1], function()
+				local m = workspace.world.npcs:FindFirstChild(p[1])
+				return m and m:GetPivot().Position or os.clock() - t0 > 2 and point or nil
+			end)
+		end })
 	end
 	for _, d in A.seaMap.docks do
 		for _, r in regions do
@@ -11321,7 +11531,7 @@ do
 	local tab = ui:Tab("Visuals")
 	A.visuals = { tab = tab, controls = {} }
 	local C = A.visuals.controls
-	local quiet, busy, mine, built = false, false, false, false
+	local quiet, busy, mine, built, first = false, false, false, false, true
 	local typed = ""
 	local top = tab:Section("Realistic visuals")
 	local power
@@ -11436,10 +11646,12 @@ do
 	end
 	local function start()
 		if busy then return end
-		if running() then
+		-- A copy the last script left on stays, unless GitHub has a newer one.
+		if running() and not first then
 			mine = cfg.visuals
 			return ready(running())
 		end
+		first = false
 		busy = true
 		state:Set("Downloading")
 		task.spawn(function()
@@ -11449,8 +11661,13 @@ do
 				wake()
 				local f, why = loadstring(code)
 				if not f then error(why, 0) end
+				if running() and getgenv().FischVisualsCode == code then
+					mine = cfg.visuals
+					return
+				end
 				-- Turned off, or unloaded, while it was downloading.
 				if not A.alive or not cfg.visuals then return end
+				getgenv().FischVisualsCode = code
 				state:Set("Starting")
 				-- The executor can lose its rights while this starts. A broken copy is cleared, then it starts again.
 				for try = 1, 4 do
@@ -11482,6 +11699,7 @@ do
 		local v = running()
 		if not v then return end
 		v.changed = nil
+		if getgenv().FischSwap then return end
 		if all or mine then v.unload() end
 		mine = false
 	end
@@ -11502,7 +11720,12 @@ do
 		end
 	end)
 	-- The menu finishes first.
-	if cfg.visuals or running() then task.delay(1.5, function() if A.alive and (cfg.visuals or running()) then wake() start() end end) end
+	-- The loading screen calls these one after the other.
+	function A.startVisuals()
+		if cfg.visuals or running() then start() end
+	end
+	function A.visualsBusy() return busy end
+	if not getgenv().FischLoader then task.delay(1.5, function() if A.alive then wake() A.startVisuals() end end) end
 end
 
 ---------------------------------------------------------------- bestiary screen
@@ -11560,7 +11783,11 @@ do
 	A.controls.book = A.bookSection:Toggle({ name = "New Bestiary screen", desc = "Take out the Bestiary item to open it. Off brings back the game's own", value = cfg.book, callback = bind("book", function(on)
 		if on then start() else A.stopBook(true) end
 	end) })
-	task.delay(2.5, function() if A.alive and cfg.book then wake() start() end end)
+	function A.startBook()
+		if cfg.book then start() end
+	end
+	function A.bookBusy() return busy end
+	if not getgenv().FischLoader then task.delay(2.5, function() if A.alive then wake() A.startBook() end end) end
 end
 
 local stats = ui:Tab("Stats")
@@ -11600,8 +11827,9 @@ function A.buildDock()
 	local Backpack = require(RS.client.modules.ui.Backpack)
 	local UIS = game:GetService("UserInputService")
 	local TweenService = game:GetService("TweenService")
-	local SLOT, HIGH, INK, PALE = 48, 54, Color3.fromRGB(10, 28, 44), Color3.fromRGB(223, 233, 244)
-	local WHITE = Color3.new(1, 1, 1)
+	local SLOT, HIGH, INK, PALE = 66, 60, Color3.fromRGB(10, 28, 44), Color3.fromRGB(223, 233, 244)
+	local WHITE, SOFT = Color3.new(1, 1, 1), Color3.fromRGB(178, 197, 216)
+	local SMALL = Font.fromEnum(Enum.Font.BuilderSansMedium)
 	local D, broken = nil, 0
 
 	local function make(class, props, parent)
@@ -11613,17 +11841,13 @@ function A.buildDock()
 	local function tween(o, t, goal) TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal):Play() end
 	local function round(o, r) make("UICorner", { CornerRadius = r or UDim.new(1, 0) }, o) end
 
-	-- Makes one thing of the game see-through and remembers how it was.
+	-- Hides one thing of the game and remembers how it was.
 	local function fade(o)
 		if D.was[o] then return end
 		local was = {}
 		if o:IsA("UIStroke") then
 			was.Enabled = o.Enabled
 			o.Enabled = false
-		elseif o.Name == "ItemName" then
-			-- Its colored edge shows even on see-through words.
-			was.Visible = o.Visible
-			o.Visible = false
 		elseif o:IsA("GuiObject") then
 			was.BackgroundTransparency = o.BackgroundTransparency
 			if o:IsA("ImageLabel") or o:IsA("ImageButton") then was.ImageTransparency = o.ImageTransparency end
@@ -11634,9 +11858,36 @@ function A.buildDock()
 		end
 		D.was[o] = was
 	end
-	local function fadeSlot(b)
-		fade(b)
-		for _, o in b:GetDescendants() do fade(o) end
+	-- What a slot shows. The game turns some of these on again with every change, so this runs on every frame.
+	-- The stack only turns see-through, because its Visible tells if there is a stack.
+	local OWN = { ItemName = true, ImageLabel = true, Rarity = true, Favourited = true, TextLabel = true }
+	local function blank(b)
+		if b.BackgroundTransparency ~= 1 then b.BackgroundTransparency = 1 end
+		for _, o in b:GetChildren() do
+			if o.Name == "Stack" then
+				if o.TextTransparency ~= 1 then
+					o.TextTransparency = 1
+					for _, e in o:GetChildren() do if e:IsA("UIStroke") then e.Enabled = false end end
+				end
+			elseif o:IsA("GuiObject") then
+				if o.Visible then o.Visible = false end
+			elseif o:IsA("UIStroke") and o.Enabled then
+				o.Enabled = false
+			end
+		end
+	end
+	local function unblank(b)
+		b.BackgroundTransparency = 0.3
+		for _, o in b:GetChildren() do
+			if o.Name == "Stack" then
+				o.TextTransparency = 0
+				for _, e in o:GetChildren() do if e:IsA("UIStroke") then e.Enabled = true end end
+			elseif o:IsA("UIStroke") then
+				o.Enabled = true
+			elseif OWN[o.Name] then
+				o.Visible = true
+			end
+		end
 	end
 	local function slots()
 		local list = {}
@@ -11668,6 +11919,15 @@ function A.buildDock()
 		return all, note
 	end
 
+	-- The name under an icon. A name that does not fit keeps its last word: Equipment Bag becomes Bag.
+	local Text, fits = game:GetService("TextService"), {}
+	local function tiny(name)
+		if fits[name] then return fits[name] end
+		local function wide(t) return Text:GetTextSize(t, 13, Enum.Font.BuilderSansMedium, Vector2.new(400, 20)).X end
+		fits[name] = wide(name) <= SLOT - 4 and name or name:match("(%S+)%s*$") or name
+		return fits[name]
+	end
+
 	local function build()
 		local pack = player.PlayerGui:FindFirstChild("backpack")
 		local hotbar = pack and pack:FindFirstChild("hotbar")
@@ -11678,22 +11938,23 @@ function A.buildDock()
 		local gui = make("ScreenGui", { Name = "FischDock", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = -5, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
 		D.gui = gui
 		D.bar = make("Frame", { BackgroundColor3 = INK, BackgroundTransparency = 0.12, BorderSizePixel = 0, Size = UDim2.fromOffset(0, HIGH) }, gui)
-		round(D.bar)
+		round(D.bar, UDim.new(0, 18))
 		make("UIStroke", { Color = Color3.fromRGB(62, 100, 132), Thickness = 1.5, Transparency = 0.25 }, D.bar)
 		D.pill = make("Frame", { BackgroundColor3 = PALE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0), Visible = false }, D.bar)
-		round(D.pill)
-		D.title = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(700, 24), RichText = true, TextSize = 19, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = PALE, Text = "", TextTransparency = 1 }, gui)
+		round(D.pill, UDim.new(0, 13))
+		D.title = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(700, 22), RichText = true, TextSize = 17, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = PALE, Text = "", TextTransparency = 1 }, gui)
 		D.edge = make("UIStroke", { Thickness = 2, Transparency = 1, Color = Color3.fromRGB(8, 16, 26) }, D.title)
 		-- Opens the inventory, in place of the game's "Press G" words.
 		D.bag = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(32, 32), Text = "G", TextSize = 16, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = Color3.fromRGB(150, 178, 204) }, D.bar)
 		D.line = make("Frame", { BackgroundColor3 = Color3.fromRGB(62, 100, 132), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(1, 26) }, D.bar)
 		for i = 1, 9 do
-			local icon = make("ImageLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(30, 30), ZIndex = 3 }, D.bar)
+			local icon = make("ImageLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(28, 28), ZIndex = 3 }, D.bar)
 			local dot = make("Frame", { BackgroundColor3 = Color3.fromRGB(62, 100, 132), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6, 6), ZIndex = 2, Visible = false }, D.bar)
 			round(dot)
 			local count = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Size = UDim2.fromOffset(40, 14), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 13, FontFace = Font.fromEnum(Enum.Font.GothamBold), TextColor3 = WHITE, Text = "", ZIndex = 4 }, D.bar)
 			make("UIStroke", { Thickness = 1.5, Color = INK }, count)
-			D.cells[i] = { icon = icon, dot = dot, count = count, scale = make("UIScale", {}, icon) }
+			local label = make("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(SLOT - 2, 14), TextSize = 13, FontFace = SMALL, TextColor3 = SOFT, TextTruncate = Enum.TextTruncate.AtEnd, Text = "", ZIndex = 3 }, D.bar)
+			D.cells[i] = { label = label, icon = icon, dot = dot, count = count, scale = make("UIScale", {}, icon) }
 		end
 		gui.Parent = gethui()
 	end
@@ -11705,7 +11966,6 @@ function A.buildDock()
 			D.scan = now + 0.4
 			list = slots()
 			D.list = list
-			for _, b in list do fadeSlot(b) end
 			if D.open then
 				fade(D.open)
 				for _, o in D.open:GetDescendants() do fade(o) end
@@ -11715,6 +11975,11 @@ function A.buildDock()
 			if not D.size and list[1] then D.size = list[1].Size end
 		end
 		local shown = D.pack.Enabled and D.hotbar.Visible
+		for _, name in { "hover", "tooltip" } do
+			local o = D.pack:FindFirstChild(name)
+			if o and shown and not (D.inventory and D.inventory.Visible) and o.Visible and o.AbsolutePosition.Y > D.hotbar.AbsolutePosition.Y - 90 then o.Visible = false D.hid = D.hid or {} D.hid[o] = true
+			elseif o and D.hid and D.hid[o] and D.inventory and D.inventory.Visible then o.Visible = true D.hid[o] = nil end
+		end
 		D.gui.Enabled = shown
 		if not shown then return end
 
@@ -11723,10 +11988,8 @@ function A.buildDock()
 		local left, right, mid = math.huge, -math.huge, 0
 		local held, over
 		for i, b in list do
-			-- The game writes these three on every change of the hotbar.
 			if b.Size ~= want then b.Size = want end
-			if b.BackgroundTransparency ~= 1 then b.BackgroundTransparency = 1 end
-			if b.ImageLabel.ImageTransparency ~= 1 then b.ImageLabel.ImageTransparency = 1 end
+			blank(b)
 			if b.Visible then
 				local at, size = b.AbsolutePosition - base, b.AbsoluteSize
 				left, right, mid = math.min(left, at.X), math.max(right, at.X + size.X), at.Y + size.Y / 2
@@ -11756,17 +12019,25 @@ function A.buildDock()
 			cell.icon.Visible, cell.dot.Visible = full or false, on and not full or false
 			local stack = full and b:FindFirstChild("Stack")
 			cell.count.Text = stack and stack.Visible and stack.Text or ""
+			local all = full and b.ItemName.ContentText or ""
+			if cell.all ~= all then
+				cell.all = all
+				cell.label.Text = full and tiny((words(i, b))) or ""
+			end
 			if on then
 				local x = b.AbsolutePosition.X - base.X + b.AbsoluteSize.X / 2 - x0
 				cell.x = x
-				cell.icon.Position, cell.dot.Position = UDim2.fromOffset(x, HIGH / 2), UDim2.fromOffset(x, HIGH / 2)
-				cell.count.Position = UDim2.fromOffset(x + 21, HIGH - 6)
+				cell.icon.Position, cell.dot.Position = UDim2.fromOffset(x, 23), UDim2.fromOffset(x, HIGH / 2)
+				cell.label.Position = UDim2.fromOffset(x, HIGH - 5)
+				cell.count.Position = UDim2.fromOffset(x + 28, 18)
 				if cell.icon.Image ~= b.ImageLabel.Image then cell.icon.Image = b.ImageLabel.Image end
 				local state = (held == i and "held" or over == i and "over" or "rest") .. tostring(b.ImageLabel.ImageColor3)
 				if cell.state ~= state then
 					cell.state = state
 					tween(cell.icon, 0.2, { ImageColor3 = held == i and INK or color(b) })
-					tween(cell.scale, 0.2, { Scale = (held == i or over == i) and 1.15 or 1 })
+					tween(cell.scale, 0.2, { Scale = (held == i or over == i) and 1.12 or 1 })
+					tween(cell.label, 0.2, { TextColor3 = held == i and INK or over == i and WHITE or SOFT })
+					cell.count.TextColor3 = WHITE
 				end
 			end
 		end
@@ -11779,7 +12050,7 @@ function A.buildDock()
 			end
 			if D.held ~= held or D.pillAt ~= goal or D.pillColor ~= c then
 				D.pillAt, D.pillColor = goal, c
-				tween(D.pill, 0.28, { Position = goal, Size = UDim2.fromOffset(46, 46), BackgroundColor3 = c })
+				tween(D.pill, 0.28, { Position = goal, Size = UDim2.fromOffset(SLOT - 2, HIGH - 8), BackgroundColor3 = c })
 			end
 		elseif D.held then
 			D.pillAt = nil
@@ -11801,7 +12072,7 @@ function A.buildDock()
 		elseif tell then
 			local name, note = words(tell, list[tell])
 			name, note = name:gsub("&", "&amp;"):gsub("<", "&lt;"), note:gsub("&", "&amp;"):gsub("<", "&lt;")
-			text = string.format('<font color="#%s">%s</font>  <font size="15" color="#c4d4e4">%s</font>', color(list[tell]):ToHex(), name, note)
+			text = string.format('<font color="#%s">%s</font>  <font size="14" color="#c4d4e4">%s</font>', color(list[tell]):ToHex(), name, note)
 		end
 		if text ~= D.text then
 			D.text = text
@@ -11820,10 +12091,12 @@ function A.buildDock()
 		local old = D
 		D, A.dockRight = nil, nil
 		old.gui:Destroy()
+		for o in old.hid or {} do pcall(function() o.Visible = true end) end
 		for o, was in old.was do
 			pcall(function() for k, v in was do o[k] = v end end)
 		end
 		for _, b in old.list or {} do
+			pcall(unblank, b)
 			if old.size then pcall(function() b.Size = old.size end) end
 		end
 		pcall(Backpack.updateHotbarItems)
@@ -12016,3 +12289,33 @@ end
 ui:AddSearch()
 ui:Notify(cfg.key:gsub("(%l)(%u)", "%1 %2") .. " opens and closes the menu", 4)
 log("loaded. MinigameSpeedMulti was", tostring(baseSpeed))
+
+-- The visuals and the bestiary follow one after the other behind the loading screen.
+task.spawn(function()
+	local L = G.FischLoader
+	if not L then return end
+	L.menu = true
+	-- Goes on when the part is in and the game runs smoothly again.
+	local function settle(busy)
+		local t0, calm, last = os.clock(), 0, os.clock()
+		while A.alive and L.alive and os.clock() - t0 < 18 and (busy() or calm < 6) do
+			RunService.Heartbeat:Wait()
+			local now = os.clock()
+			calm = now - last < 0.08 and calm + 1 or 0
+			last = now
+		end
+		wake()
+	end
+	local ok, e = pcall(function()
+		L.step(2, "Loading the graphics")
+		L.draw(6)
+		A.startVisuals()
+		settle(A.visualsBusy)
+		L.step(3, "Loading the bestiary")
+		L.draw(3)
+		A.startBook()
+		settle(A.bookBusy)
+	end)
+	if not ok then log("loading:", e) end
+	L.finish(A.alive and "Ready. " .. cfg.key:gsub("(%l)(%u)", "%1 %2") .. " opens the menu" or "Stopped")
+end)
