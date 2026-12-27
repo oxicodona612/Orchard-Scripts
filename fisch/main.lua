@@ -3258,6 +3258,43 @@ do
 		end
 	end
 
+	-- The Bloop's meter drains while your progress climbs. An empty meter takes 40% of your progress and holds the rod for 3 seconds.
+	-- Progress that stands still for a moment refills it, so the bar steps off the fish when the meter runs low.
+	-- Close to the end it stays on, because the fish is caught before the meter is empty.
+	function BOSS.BloopBehavior(p, r, rec)
+		return function()
+			if not p.recentProgressChanges then return end
+			local list, sum = p.recentProgressChanges, r.progress - p.lastProgress
+			for i = math.max(1, #list - 8), #list do sum += list[i] end
+			local rate = 12 * r.progressefficiency * r.trueprogressefficiency * math.max(r.resilience, 20) / 100 * 2.25
+			local moves = p.targetCharge / 12.5 / math.min(1, math.max(2 * rate, 0.05)) + 6
+			if not rec.flee then
+				rec.flee = p.currentCharge < 16 and not p.isExtremeActive and r.progress > 9 and r.progress + rate * moves < 100 and sum >= 1
+			elseif sum < 1 or r.progress < 6 then
+				rec.flee = false
+			end
+		end
+	end
+
+	-- These attack on a real clock, so a faster reel leaves them less time.
+	W.TIMED = { MegalodonBehavior = true, KrakenBehavior = true, BloopBehavior = true, MossjawBehavior = true, LeviathanBehavior = true, ["Skeletal LeviathanBehavior"] = true,
+		ScyllaBehavior = true, FrostwyrmBehavior = true, KingCrabstleBehavior = true, GoliathSiphonophoreBehavior = true, AbaiaBehavior = true, ColossalDragonBehavior = true }
+	function W.timed(name)
+		local info = require(RS.shared.modules.library.fish)[name]
+		local own = type(info) == "table" and info.ClientFishingPassives
+		if type(own) ~= "table" then return false end
+		for k in own do
+			if W.TIMED[k] then return true end
+		end
+		return false
+	end
+
+	-- Krakens, Abaias and the Bloop hold your rod for a second or more of real time. The reel nearly stops meanwhile, so the fish has no time to leave.
+	function W.speedNow(r, rec)
+		if cfg.bossMoves and (cfg.reel or A.hunting) and not rec.free and workspace:GetServerTimeNow() < r.core.rod.InputLockedUntil then return 0.1 end
+		return rec.speed
+	end
+
 	function W.attach(r, rec)
 		local ticks, mine = {}, {}
 		for _, p in r.ActivePassives do
@@ -3486,7 +3523,10 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	if tostring(rec.fish):find("Charybdis") then rec.careful, rec.slipAt, rec.speed = true, nil, math.min(rec.speed, 2) end
 	-- A colossal dragon takes back a third of your progress about every 7 seconds of real time.
 	-- At normal speed the reel gains less than that, so even a perfect one never ends. At 3x it wins.
-	if A.isDragon(rec.fish) then rec.dragon, rec.slipAt, rec.speed = true, nil, 3 end
+	-- Other bosses with attacks on a real clock work the same way.
+	local known, timed = pcall(A.bossAreas.timed, rec.fish)
+	wake()
+	if A.isDragon(rec.fish) or known and timed then rec.slipAt, rec.speed = nil, 3 end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
 	local frameDone
@@ -3508,6 +3548,13 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		end
 		if not A.alive or not r.active then return end
 		rec.began = rec.began or os.clock()
+		local want = A.bossAreas.speedNow(r, rec)
+		if want ~= rec.set then
+			-- The first frame only notes the speed, it is set already.
+			if rec.set then setSpeed(want) end
+			if want < rec.speed then rec.held = (rec.held or 0) + 1 end
+			rec.set = want
+		end
 		local t = os.clock()
 		if cfg.reel or A.hunting then
 			if cfg.bossMoves then
@@ -3541,7 +3588,7 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		end
 		log(string.format("reel %s: %s, perfect=%s, %.2fs, on fish %.1f%%, speed x%.2f",
 			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed)
-			.. (rec.splits and string.format(", %d slow frames smoothed", rec.splits) or ""))
+			.. (rec.splits and string.format(", %d slow frames smoothed", rec.splits) or "") .. (rec.held and string.format(", held %d times", rec.held) or ""))
 		if rec.boss or rec.swords or rec.holes then
 			log(string.format("  %s: dodged %d, hit %d, caught %d, missed %d, swords %d, holes %d", rec.boss or "rod",
 				rec.dodged or 0, rec.hit or 0, rec.caught or 0, rec.missed or 0, rec.swords or 0, rec.holes or 0))
