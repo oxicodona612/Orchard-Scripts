@@ -2603,20 +2603,16 @@ local function click()
 	end)
 end
 
--- Follows the arc of a normal cast to the water it meets, so Instant cast lands where a normal one does.
--- A bobber leaves at 34 studs a second forward and 45 up. Water is terrain, a tagged part, or a fishing area in the open air.
+-- Follows the flight of a bobber to the water it meets, so Instant cast lands where a normal cast does.
+-- Water is terrain, a tagged part, or a fishing area in the open air.
 -- Returns nil when the arc meets land, then the bobber flies by itself.
-function A.landing(root)
-	local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
-	if flat.Magnitude < 0.1 then return nil end
-	flat = flat.Unit
+function A.landing(from, speed)
 	local params = RaycastParams.new()
 	params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active, workspace:FindFirstChild("Pets") }
-	local from = root.Position + flat * 2.5 + Vector3.new(0, 5, 0)
 	local last = from
 	for i = 1, 100 do
 		local s = i * 0.04
-		local at = from + flat * 34.4 * s + Vector3.new(0, 45 * s - 98 * s * s, 0)
+		local at = from + speed * s - Vector3.new(0, workspace.Gravity / 2 * s * s, 0)
 		local hit = workspace:Raycast(last, at - last, params)
 		if hit then
 			if hit.Material == Enum.Material.Water or hit.Instance:HasTag("PartWater") then return hit.Position end
@@ -2639,16 +2635,23 @@ function A.landing(root)
 	return nil
 end
 
--- Holds the bobber in the water until the game starts the bite.
+-- Your body still turns while the game throws, so the bobber's own flight gives the direction.
+-- Then this holds it in the water until the game starts the bite.
 function A.sink(tool, state)
-	local root = player.Character and player.Character.PrimaryPart
-	local goal = root and A.landing(root)
+	local goal
 	local t0 = os.clock()
-	while goal and A.alive and state.Value > READY and state.Value <= SEARCHING and os.clock() - t0 < 1.5 do
+	while A.alive and state.Value > READY and state.Value <= SEARCHING and os.clock() - t0 < 1.5 do
 		local bobber = tool:FindFirstChild("bobber")
-		if bobber then
-			bobber.CFrame = CFrame.new(goal)
-			bobber.AssemblyLinearVelocity = Vector3.zero
+		if bobber and state.Value == SEARCHING then
+			local speed = bobber.AssemblyLinearVelocity
+			if not goal and (speed * Vector3.new(1, 0, 1)).Magnitude > 10 then
+				goal = A.landing(bobber.Position, speed)
+				if not goal then return end
+			end
+			if goal then
+				bobber.CFrame = CFrame.new(goal)
+				bobber.AssemblyLinearVelocity = Vector3.zero
+			end
 		end
 		RunService.Heartbeat:Wait()
 	end
