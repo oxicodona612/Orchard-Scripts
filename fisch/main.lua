@@ -5984,9 +5984,20 @@ local function leaveBoat(hum)
 end
 
 -- Asks the game for a boat you own, the same way its boat menu does. You start in the owner seat.
-local function callBoat(hum)
+-- It takes your fastest boat that stays on the water. calm takes the Rowboat instead, the steady one to fish from.
+-- Submarines sink and flying boats lift off, so those come last.
+local function callBoat(hum, calm)
 	local stats = workspace.PlayerStats[player.Name].T[player.Name]
-	local owned = stats:FindFirstChild("Boats") and stats.Boats:GetChildren()[1]
+	local owned, best
+	local library = require(RS.shared.modules.vessels).library
+	for _, b in stats:FindFirstChild("Boats") and stats.Boats:GetChildren() or {} do
+		local d = library[b.Name]
+		if d then
+			local score = (d.IsSubmarine or d.FlyingBoat) and -1e6 or tonumber(d.MaxSpeed) or 0
+			if calm and b.Name == "Rowboat" then score = 1e6 end
+			if not best or score > best then owned, best = b, score end
+		end
+	end
 	if not owned then return nil, "You need a boat for open sea" end
 	local net = require(RS.packages.Net)
 	local answered = false
@@ -6060,7 +6071,7 @@ function A.toWater(zone, name)
 		if late then why = late return nil end
 		char, hum = c, h
 		hum:UnequipTools()
-		local boat, no = callBoat(hum)
+		local boat, no = callBoat(hum, true)
 		if not boat then why = no return nil end
 		local y = boat:GetPivot().Y
 		if math.abs(y - at.Y) > 8 then y = at.Y end
@@ -6125,6 +6136,7 @@ function A.boatHere()
 		end
 	end
 	local why = "No open water close to you"
+	local held
 	local ok, at = pcall(function()
 		local spot
 		for ring = 0, 80, 8 do
@@ -6139,13 +6151,23 @@ function A.boatHere()
 		hum:UnequipTools()
 		local boat, no = callBoat(hum)
 		if not boat then why = no return nil end
-		local seat, pivot = hum.SeatPart, boat:GetPivot()
-		local rel = pivot:ToObjectSpace(seat.CFrame)
-		local _, turn = rel:ToOrientation()
-		-- Boats float a little under the water line. The seat ends where you were, facing the way you faced.
-		local rot = CFrame.Angles(0, math.atan2(-look.X, -look.Z) - turn, 0)
-		local off = rot * rel.Position
-		local to = rot + Vector3.new(spot.X - off.X, spot.Y - 0.26, spot.Z - off.Z)
+		local seat = hum.SeatPart
+		-- Every boat floats at its own height, so this reads it where the game put the boat, once it lies still.
+		local t1, calm = os.clock(), 0
+		while os.clock() - t1 < 2 and calm < 0.25 and hum.SeatPart do
+			local dt = task.wait()
+			calm = os.clock() - t1 > 0.3 and math.abs(seat.AssemblyLinearVelocity.Y) < 1.5 and calm + dt or 0
+		end
+		local pivot = boat:GetPivot()
+		local under = workspace:Raycast(pivot.Position + Vector3.new(0, 30, 0), Vector3.new(0, -70, 0), params)
+		local float = under and under.Material == Enum.Material.Water and pivot.Y - under.Position.Y or -0.26
+		-- The seat ends where you were, facing the way you faced. The boat keeps its own tilt.
+		local face = seat.CFrame.LookVector
+		local rot = CFrame.Angles(0, math.atan2(-look.X, -look.Z) - math.atan2(-face.X, -face.Z), 0) * pivot.Rotation
+		local off = rot * pivot:ToObjectSpace(seat.CFrame).Position
+		local to = rot + Vector3.new(spot.X - off.X, spot.Y + float, spot.Z - off.Z)
+		log("boat", boat.Name, "floats", string.format("%.2f", float), "water", string.format("%.1f", spot.Y))
+		held = { boat = boat, y = to.Y }
 		local t0 = os.clock()
 		while os.clock() - t0 < 1.2 and hum.SeatPart do
 			boat:PivotTo(to)
@@ -6159,9 +6181,16 @@ function A.boatHere()
 	if ok and at then
 		task.wait(0.6)
 		there = char.PrimaryPart ~= nil and ((root.Position - at) * Vector3.new(1, 0, 1)).Magnitude < 20
+		-- A boat that rises or sinks is no use to you, so you go back to where you stood.
+		local t1 = os.clock()
+		while there and held and os.clock() - t1 < 1.2 do
+			task.wait(0.1)
+			if not held.boat.Parent or math.abs(held.boat:GetPivot().Y - held.y) > 9 then there = false end
+		end
+		if held and held.boat.Parent then log("boat moved", string.format("%.2f", held.boat:GetPivot().Y - held.y), "studs up") end
 		if not there then why = "The boat did not stay here" end
 	end
-	if not there and root.Parent and (root.Position - home.Position).Magnitude > 60 then
+	if not there and root.Parent and (root.Position - home.Position).Magnitude > (held and 8 or 60) then
 		hum.Sit = false
 		task.wait(0.3)
 		char:PivotTo(home)
