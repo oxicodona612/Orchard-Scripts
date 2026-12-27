@@ -6806,18 +6806,12 @@ function A.toPlayer(p)
 	return how ~= nil, how
 end
 
--- Treasure maps you carry: { id, x, y, z, repaired }. The game puts a chest down only for a repaired map.
+-- Treasure maps you own: { id, x, y, z, repaired }. The game puts a chest down only for a repaired map.
 function A.maps()
-	local data = require(RS.client.legacyControllers.DataController)
 	local list = {}
-	for _, bag in { player.Backpack, player.Character } do
-		for _, tool in bag:GetChildren() do
-			if tool.Name == "Treasure Map" and tool:FindFirstChild("link") then
-				local item, id = data.getItemFromLink(tool)
-				local sub = item and item.sub
-				if sub and sub.x then table.insert(list, { id = id, x = sub.x, y = sub.y, z = sub.z, repaired = sub.Repaired == true }) end
-			end
-		end
+	for id, item in require(RS.client.legacyControllers.DataController).InventoryReplicator.Data.Inventory do
+		local sub = item.name == "Treasure Map" and item.sub
+		if sub and sub.x then table.insert(list, { id = id, x = sub.x, y = sub.y, z = sub.z, repaired = sub.Repaired == true }) end
 	end
 	table.sort(list, function(a, b)
 		if a.repaired ~= b.repaired then return a.repaired end
@@ -6834,9 +6828,115 @@ function A.toJack()
 	end)
 end
 
+-- Opens the chests of your repaired maps, all of them or only the one with that id. You hover beside each chest, so it needs
+-- no ground: a chest opens from 14 studs, also through sand, water and walls. An opened map leaves your inventory.
+function A.openChests(only)
+	if A.chestRun then return end
+	local run = { on = true, done = 0, total = 0, lost = 0 }
+	A.chestRun = run
+	local hold, beat, text, mine
+	local ok, e = pcall(function()
+		local block, char, hum = travelBlock()
+		if block == "Finish your catch first" then
+			hold = A.putAway or {}
+			A.putAway = hold
+			notify("Opens the chests after this catch")
+			local t0 = os.clock()
+			while block == "Finish your catch first" and run.on and A.alive and os.clock() - t0 < 60 do
+				task.wait()
+				block, char, hum = travelBlock()
+			end
+		end
+		if not run.on then return end
+		if block or A.travelling or A.selling or A.searching then
+			text = block or "Wait until you arrive"
+			return
+		end
+		hold = hold or A.putAway or {}
+		A.putAway = hold
+		A.travelling, mine = true, true
+		local root, before = char.PrimaryPart, char:FindFirstChildOfClass("Tool")
+		local goHome, hadFloor = rememberPlace(root), floorUnder(root)
+		local start = goHome()
+		local inventory = require(RS.client.legacyControllers.DataController).InventoryReplicator
+		local left, skipped = {}, 0
+		for _, m in A.maps() do
+			if m.repaired and (not only or m.id == only) then
+				m.pos = Vector3.new(m.x, m.y, m.z)
+				if A.barred(m.pos, start.Position) or A.deadly(m.pos) then skipped += 1 else table.insert(left, m) end
+			end
+		end
+		run.total = #left
+		if #left == 0 then
+			text = skipped > 0 and "The game guards that area" or "You have no repaired maps"
+			return
+		end
+		hum:UnequipTools()
+		local at
+		beat = RunService.Heartbeat:Connect(function()
+			if at and root.Parent then
+				root.CFrame = at
+				root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+			end
+		end)
+		local pause, misses, from = 0.3, 0, start.Position
+		while #left > 0 and run.on and A.alive and hum.Health > 0 and misses < 3 do
+			local pick = 1
+			for i, m in left do
+				if (m.pos - from).Magnitude < (left[pick].pos - from).Magnitude then pick = i end
+			end
+			local m = table.remove(left, pick)
+			from = m.pos
+			local gone = false
+			for try, off in { Vector3.new(0, 5, 0), Vector3.new(0, 5, 0), Vector3.new(0, 1, 0), Vector3.new(0, 9, 0) } do
+				at = CFrame.new(m.pos + off) * start.Rotation
+				task.wait((run.done == 0 and 0.8 or pause) + (try - 1) * 0.3) -- the first jump takes the server longer
+				if hum.Health <= 0 or not A.alive then break end
+				RS.events.open_treasure:FireServer(m.id)
+				local t0 = os.clock()
+				repeat
+					task.wait()
+					gone = inventory.Data.Inventory[m.id] == nil
+				until gone or os.clock() - t0 > 1.2
+				if gone then break end
+				run.tries = (run.tries or 0) + 1
+			end
+			if gone then
+				run.done, misses = run.done + 1, 0
+			else
+				run.lost, misses = run.lost + 1, misses + 1
+				log("chest did not open", m.id, m.pos)
+			end
+		end
+		at = nil
+		beat:Disconnect()
+		if hum.Health > 0 then
+			settle(char, root, goHome, hadFloor, start)
+			if before and before.Parent == player.Backpack then hum:EquipTool(before) end
+		end
+		text = string.format("Opened %d of %d chests", run.done, run.total)
+		if run.lost > 0 then text ..= ", " .. run.lost .. " did not open" end
+		if skipped > 0 then text ..= ", " .. skipped .. " sit in guarded or deadly places" end
+	end)
+	if beat then beat:Disconnect() end
+	if A.putAway == hold then A.putAway = nil end
+	if mine then A.travelling = false end
+	A.chestRun = nil
+	if not ok then
+		log("chest error", e)
+		text = "Something broke, see the console"
+		local root = player.Character and player.Character.PrimaryPart
+		if root then root.Anchored = false end
+	end
+	if text then
+		log("chests: " .. text)
+		if A.alive then notify(text) end
+	end
+end
+
 function A.pickMap(id)
 	for _, m in A.maps() do
-		if m.id == id and m.repaired then return A.toPoint(Vector3.new(m.x, m.y, m.z), "your treasure chest") end
+		if m.id == id and m.repaired then return A.openChests(id) end
 	end
 	return A.toJack()
 end
@@ -8745,16 +8845,32 @@ do
 		map:Layer("fish", "fish", nil, spots)
 	end
 end
-A.controls.maps = mapTab:Section("Treasure maps, Jack Marrow repairs them"):Picks({ max = 8, empty = "None", callback = function(id) task.spawn(A.pickMap, id) end })
+do
+	local mapSection = mapTab:Section("Treasure maps, Jack Marrow repairs them")
+	A.controls.chests = mapSection:Toggle({ name = "Open every chest", desc = "Flies to the chest of each repaired map, opens it and brings you back", value = false, callback = function(v)
+		if v then
+			task.spawn(function()
+				A.openChests()
+				if A.alive then A.controls.chests:Set(false) end
+			end)
+		elseif A.chestRun then
+			A.chestRun.on = false
+		end
+	end })
+	A.controls.chestInfo = mapSection:Info({ name = "Chests ready", value = "" })
+	A.controls.maps = mapSection:Picks({ max = 8, empty = "None", callback = function(id) task.spawn(A.pickMap, id) end })
+end
 task.spawn(function()
 	while A.alive do
 		if ui.current == mapTab then
 			local ok, maps = pcall(A.maps)
 			local rows, chests = { { value = JACK, left = JACK, right = "Go there" } }, {}
 			for i, m in ok and maps or {} do
-				table.insert(rows, { value = m.id, left = "Map " .. i, right = m.repaired and "Go to the chest" or "Needs repair" })
+				table.insert(rows, { value = m.id, left = "Map " .. i, right = m.repaired and "Open it" or "Needs repair" })
 				if m.repaired then table.insert(chests, { label = "Chest, map " .. i, x = m.x, z = m.z, named = 0.3, go = function() task.spawn(A.pickMap, m.id) end }) end
 			end
+			local run = A.chestRun
+			A.controls.chestInfo:Set(run and run.total > 0 and string.format("%d of %d opened", run.done, run.total) or tostring(#chests))
 			A.controls.map:Layer("chests", "gift-box", nil, chests)
 			local fine, why = pcall(A.drawMapMarks)
 			if not fine then log("map marks", why) end
