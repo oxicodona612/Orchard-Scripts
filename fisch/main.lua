@@ -2603,26 +2603,44 @@ local function click()
 	end)
 end
 
--- Where a normal throw comes down in water, or nil when that is land. Water is terrain, a tagged part, or a fishing area in the open air.
+-- The nearest water you face, up to a normal throw away. A pool that ranks higher, like a hunt, wins over closer water.
+-- Water is terrain, a tagged part, or a fishing area in the open air. Returns nil when there is only land.
 function A.landing(root)
 	local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
 	if flat.Magnitude < 0.1 then return nil end
-	local at = root.Position + flat.Unit * 60
+	flat = flat.Unit
+	local lib = require(RS.shared.modules.library.fish.zones)
+	wake()
 	local params = RaycastParams.new()
 	params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active }
-	local hit = workspace:Raycast(at + Vector3.new(0, 5, 0), Vector3.new(0, -600, 0), params)
-	if hit then
-		local wet = hit.Material == Enum.Material.Water or hit.Instance:HasTag("PartWater")
-		return wet and hit.Position or nil
-	end
-	local top
+	local near = {}
 	for _, z in workspace.zones.fishing:GetChildren() do
-		if z:IsA("BasePart") then
-			local p, y = z.CFrame:PointToObjectSpace(Vector3.new(at.X, z.Position.Y, at.Z)), z.Position.Y + z.Size.Y / 2
-			if math.abs(p.X) < z.Size.X / 2 and math.abs(p.Z) < z.Size.Z / 2 and y < root.Position.Y and (not top or y > top) then top = y end
-		end
+		if z:IsA("BasePart") and ((z.Position - root.Position) * Vector3.new(1, 0, 1)).Magnitude < z.Size.Magnitude / 2 + 70 then table.insert(near, z) end
 	end
-	return top and Vector3.new(at.X, top - 6, at.Z) or nil
+	local function wet(d)
+		local at = root.Position + flat * d
+		local hit = workspace:Raycast(at + Vector3.new(0, 5, 0), Vector3.new(0, -600, 0), params)
+		if hit and hit.Material ~= Enum.Material.Water and not hit.Instance:HasTag("PartWater") then return nil end
+		local top, rank
+		for _, z in near do
+			local y = z.Position.Y + z.Size.Y / 2
+			local p = z.CFrame:PointToObjectSpace(Vector3.new(at.X, hit and hit.Position.Y or z.Position.Y, at.Z))
+			if math.abs(p.X) < z.Size.X / 2 and math.abs(p.Z) < z.Size.Z / 2 and (hit and math.abs(p.Y) < z.Size.Y / 2 + 3 or not hit and y < root.Position.Y) then
+				local info = lib[z.Name]
+				rank = math.max(rank or 0, type(info) == "table" and tonumber(info.Priority) or 0)
+				if not hit and (not top or y > top) then top = y end
+			end
+		end
+		if hit then return hit.Position, rank or 0 end
+		return top and Vector3.new(at.X, top - 6, at.Z) or nil, rank
+	end
+	local best, score
+	for d = 9, 60, 3 do
+		-- A few studs of water on both sides keep the bobber off the shore.
+		local p, rank = wet(d)
+		if p and (not score or rank > score) and wet(d - 3) and wet(d + 3) then best, score = p, rank end
+	end
+	return best
 end
 
 -- Holds the bobber in the water until the game starts the bite.
