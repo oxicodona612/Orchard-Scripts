@@ -3090,9 +3090,9 @@ do
 				add(rec, "whirlpool", w.position - half, w.position + half, w.lifetime, 0, 0, { rate = 12, starts = 0 })
 			end
 			local danger = p.veiledActive and p.currentDanger or 0
-			if danger >= 65 and r.progress > 30 then
+			if danger >= 65 and r.progress > 18 then
 				rec.flee = true
-			elseif danger <= 25 or r.progress < 18 then
+			elseif danger <= 25 or r.progress < 11 then
 				rec.flee = false
 			end
 		end
@@ -3286,6 +3286,19 @@ do
 		end)
 	end
 end
+
+-- Some Roblox builds have no Atmosphere.StartDistance. The game sets it anyway, and its lighting update stops there.
+-- The Veiled Charybdis cutscene calls that update, so without this the fight hangs on a black screen at 100%.
+pcall(function()
+	local Light = require(RS.client.legacyControllers.LightingController)
+	wake()
+	if pcall(function() return Light.ObjectMap.Atmosphere.StartDistance end) then return end
+	table.insert(conns, Light.HookLighting:BindAtPriority(1e13, function(t)
+		t.Atmosphere.StartDistance = nil
+		return t
+	end))
+end)
+wake()
 
 -- Fish that run from your bar, like the Greater White Shark. They flee to the far side of the bar's edge, so chasing them never works.
 -- With the bar's outer edge a hair short of the fish's last spot, every place it runs to is still on the bar.
