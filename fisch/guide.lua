@@ -73,13 +73,14 @@ local function notify(words) main().ui:Notify(words, 4) end
 -- region, cave, spot, sea, sky, fish = other ways the teleport works
 -- gear  = item you need, the step is done when you own it. at is then the shop.
 -- act   = something you do there yourself, you confirm it with a button. Teleports do not skip it.
+-- walk  = no teleport, there is no room to stand.
 -- new   = only while you have not discovered the area. old = only when you have.
 local DIVE = { "Get Advanced Diving Gear, 15,000 C$ at the Atlantis merchant", gear = "Diving Gear", at = V(-4452, -603, 1877) }
 local SUIT = { "Get a Glimmerfin Suit from Dr. Glimmerfin at the Veil Research Platform. It holds off the pressure", gear = "Glimmerfin Suit", at = V(-1950, 124, -329) }
 local WARM = { "Get warm: Glimmerfin Suit level 2, or a Winter Cloak for 7,500 C$ here", gear = { "Glimmerfin Suit", "Winter Cloak" }, at = V(20170, 780, 5720) }
 local AIR = { "Buy an oxygen tank at the Northern Summit shop, 1,000 C$ and up. The climb kills you without one", gear = "Oxygen Tank", at = V(19521, 133, 5329) }
 local MASK = { "Buy a Gas Mask, 75,000 C$ from the shop before the Toxic Cave", gear = "Gas Mask", at = V(-2987, 121, -2091) }
-local SINK = { "You land on the floor of the big shaft, 880 studs below the sea", at = V(3224, -760, 925), near = 90 }
+local SINK = { "You land on the floor of the big shaft, 880 studs below the sea", at = V(3224, -753, 901), near = 90 }
 local GROVE = { "You land at the Toxic Grove entrance. Put your Gas Mask on", spot = "Toxic Grove entrance", at = V(-2963, -307, -2168) }
 local DIP = { "You land on the ledge in Vertigo's Dip, the big pit", at = V(-100, -730, 1210) }
 local HOLE = { "Dive through the opening in the middle of the Atlantis floor", at = V(-4295, -610, 1810) }
@@ -92,7 +93,7 @@ local ROUTES = {
 	-- Atlantis
 	["Sunken Depths"] = { DIVE,
 		{ "You land at the locked door of the Sunken Trial", at = V(-4606, -594, 1843), new = true },
-		{ "Swim to the maze, click the 5 symbols of the Sunken Sigil and remember their order", at = V(-5167, -680, 1710), act = true, new = true },
+		{ "Swim to the maze, click the 5 symbols of the Sunken Sigil and remember their order", at = V(-5167, -719, 1710), act = true, new = true },
 		{ "Enter the same order on the panel beside the door", at = V(-4606, -594, 1843), act = true, new = true },
 		{ "You land inside, beside the Tempest Rod", at = V(-4928, -595, 1857), old = true },
 		{ "Go down into the water below", zone = "Sunken Depths" } },
@@ -111,7 +112,7 @@ local ROUTES = {
 		{ "You land inside, beside the Zeus Rod", at = V(-4272, -629, 2665), old = true },
 		{ "Walk to the water", zone = "Zeus's Sanctuary" } },
 	["Kraken Lair"] = { DIVE,
-		{ "Finish the Sunken, Ethereal, Poseidon and Zeus trials first. The last clock opens the grate", at = V(-4295, -991, 1792), act = true, new = true },
+		{ "Finish the Sunken, Ethereal, Poseidon and Zeus trials first. The last clock opens the grate", at = V(-4319, -970, 1768), act = true, new = true },
 		{ "You land beside the Kraken Rod", at = V(-4415, -997, 2055), old = true },
 		{ "Go to the kraken pool", zone = "Kraken Lair" } },
 	["Atlantean Storm"] = {
@@ -134,7 +135,7 @@ local ROUTES = {
 	-- Mariana's Veil
 	["Volcanic Vents"] = { SUIT, { "You land on the shore of the lava lake", at = V(-3174, -2036, 3975) } },
 	["Challenger's Deep"] = { SUIT, { "You land beside the frozen pool", at = V(693, -3363, -1642) } },
-	["Abyssal Zenith"] = { SUIT, { "You land beside the Rod Of The Zenith", at = V(-13625, -11034, 358) }, { "Walk west to the pool of Tenebris", at = V(-13837, -11050, 115), near = 60 } },
+	["Abyssal Zenith"] = { SUIT, { "You land beside the Rod Of The Zenith", at = V(-13625, -11034, 358) }, { "Walk west to the pool of Tenebris", at = V(-13837, -11050, 115), near = 60, walk = true } },
 	["Calm Zone"] = { SUIT, { "You land at the entrance of the Calm Zone", at = V(-4205, -11204, 1425) }, { "Walk down to the rainbow water", zone = "Calm Zone" } },
 	["Veil of the Forsaken"] = { SUIT,
 		{ "You land in the Calm Zone. Place 3 Exotic fish at the Large Gate: Frozen Leviathan, Crowned Anglerfish, Magma Leviathan", at = V(-4205, -11204, 1425), act = true, new = true },
@@ -147,9 +148,9 @@ local ROUTES = {
 		{ "Go to the trench water", zone = "Obsidian Trench" } },
 
 	-- The Deep
-	["Outer Deep"] = { { "You land at Dr. Vane's crevice in The Deep", at = V(-430, -2390, -12785) }, { "Swim south to the first beacon tower", zone = "Outer Deep" } },
-	["Lower Deep"] = { { "You land at the beacon tower beside the Lower Deep", at = V(1180, -2115, -12080) }, { "Swim down into the dark water below", zone = "Lower Deep" } },
-	["Gloomy Crevice"] = { { "You land at Dr. Vane's crevice in The Deep", at = V(-430, -2390, -12785) }, { "Swim south and down into the crevice", zone = "Gloomy Crevice" } },
+	["Outer Deep"] = { { "You land on the sea floor of the Outer Deep, inside its fishing water", at = V(-488, -2080, -12069) } },
+	["Lower Deep"] = { { "You land on the floor of the Lower Deep, inside its fishing water", at = V(1604, -2826, -11787) } },
+	["Gloomy Crevice"] = { { "You land on the floor of the crevice, inside its fishing water. It is dark down there", at = V(-40, -2692, -11745) } },
 
 	-- The north
 	["Overgrowth Caves"] = { WARM, AIR, { "You land in the fishing cave of the second camp", at = V(20301, 272, 5470) } },
@@ -472,6 +473,7 @@ local function isleUp(s)
 	return true
 end
 local function tele(s)
+	if s.walk then return false end
 	if s.region or s.cave or s.sea or s.sky or s.fish then return true end
 	return s.at ~= nil and not main().barred(s.at)
 end
@@ -731,9 +733,11 @@ local function take()
 	local j = target()
 	if not j then return end
 	local mine = Route
+	mine.failed = nil
 	run(function()
 		local done = move(mine.steps[j])
 		wake()
+		mine.failed = done == false and j or nil
 		if done and Route == mine and mine.i <= j then
 			mine.i = mine.steps[j].act and j or mine.steps[j].gear and mine.i or math.min(j + 1, #mine.steps)
 		end
@@ -1050,6 +1054,9 @@ local function drawRoute()
 				end)
 			end
 		end
+	end
+	if Route.failed and not B.going then
+		line(block(nil, 4), string.format("The teleport to step %d did not work, so you are back where you were. Try again, or follow the arrow.", Route.failed), { TextSize = 14, TextColor3 = WARN })
 	end
 	local r = row(block(nil, 2), 34)
 	local b = button(r, { Size = UDim2.new(0.68, -3, 0, 32) }, "", true, take)
