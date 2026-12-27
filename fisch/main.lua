@@ -175,6 +175,7 @@ local Harpoon = require(RS.client.legacyControllers.HarpoonMinigameController)
 local cfg = {
 	cast = false,    -- cast again whenever the rod is ready
 	castDelay = 0.5, -- seconds between a finished cast and the next one
+	instant = false, -- throw without charging and put the bobber straight into the water
 	shake = true,
 	reel = true,
 	pull = true,     -- harpoon minigame
@@ -2601,6 +2602,43 @@ local function click()
 	end)
 end
 
+-- Where a normal throw comes down in water, or nil when that is land. Water is terrain, a tagged part, or a fishing area in the open air.
+function A.landing(root)
+	local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+	if flat.Magnitude < 0.1 then return nil end
+	local at = root.Position + flat.Unit * 60
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active }
+	local hit = workspace:Raycast(at + Vector3.new(0, 5, 0), Vector3.new(0, -600, 0), params)
+	if hit then
+		local wet = hit.Material == Enum.Material.Water or hit.Instance:HasTag("PartWater")
+		return wet and hit.Position or nil
+	end
+	local top
+	for _, z in workspace.zones.fishing:GetChildren() do
+		if z:IsA("BasePart") then
+			local p, y = z.CFrame:PointToObjectSpace(Vector3.new(at.X, z.Position.Y, at.Z)), z.Position.Y + z.Size.Y / 2
+			if math.abs(p.X) < z.Size.X / 2 and math.abs(p.Z) < z.Size.Z / 2 and y < root.Position.Y and (not top or y > top) then top = y end
+		end
+	end
+	return top and Vector3.new(at.X, top - 6, at.Z) or nil
+end
+
+-- Holds the bobber in the water until the game starts the bite.
+function A.sink(tool, state)
+	local root = player.Character and player.Character.PrimaryPart
+	local goal = root and A.landing(root)
+	local t0 = os.clock()
+	while goal and A.alive and state.Value > READY and state.Value <= SEARCHING and os.clock() - t0 < 1.5 do
+		local bobber = tool:FindFirstChild("bobber")
+		if bobber and state.Value == SEARCHING then
+			bobber.CFrame = CFrame.new(goal)
+			bobber.AssemblyLinearVelocity = Vector3.zero
+		end
+		RunService.Heartbeat:Wait()
+	end
+end
+
 local function doCast(state)
 	local st, from = castState, os.clock()
 	A.charging = true
@@ -2609,6 +2647,10 @@ local function doCast(state)
 	local aim = cfg.natural and not chance(cfg.perfectCast) and dice:NextNumber(74, 88) or PERFECT
 	click()
 	while A.alive and st.power < aim and os.clock() - from < 4 do
+		if cfg.instant and st.power > 0 then
+			st.power = 94 -- the meter adds up to 3 more, which stays in the perfect window
+			break
+		end
 		if st.power == 0 and os.clock() - from > 1 then break end -- the game refused the click
 		RunService.Heartbeat:Wait()
 	end
@@ -2620,6 +2662,7 @@ local function doCast(state)
 	if state.Value > READY then
 		A.casts += 1
 		log(string.format("cast %d, power %.0f", A.casts, power))
+		if cfg.instant and castRod then task.spawn(A.sink, castRod, state) end
 		return true
 	end
 	log(string.format("cast refused, power %.0f", power))
@@ -7009,6 +7052,7 @@ A.controls.castDelay = pace:Slider({
 	format = function(v) return string.format("%gs", v) end,
 	callback = bind("castDelay"),
 })
+A.controls.instant = pace:Toggle({ name = "Instant cast", desc = "Throws at once and puts the bobber straight into the water", value = cfg.instant, callback = bind("instant") })
 A.controls.speed = pace:Slider({
 	name = "Reel speed", desc = "How fast the reel runs. 1x is normal", min = 1, max = 3, step = 0.25, value = cfg.speed,
 	format = function(v) return string.format("%gx", v) end,
