@@ -176,6 +176,7 @@ local cfg = {
 	cast = false,    -- cast again whenever the rod is ready
 	castDelay = 0.5, -- seconds between a finished cast and the next one
 	instant = false, -- throw without charging and put the bobber straight into the water
+	early = false,   -- reel normal fish while the game still waits to start the reel
 	shake = true,
 	reel = true,
 	pull = true,     -- harpoon minigame
@@ -2631,7 +2632,7 @@ function A.sink(tool, state)
 	local t0 = os.clock()
 	while goal and A.alive and state.Value > READY and state.Value <= SEARCHING and os.clock() - t0 < 1.5 do
 		local bobber = tool:FindFirstChild("bobber")
-		if bobber and state.Value == SEARCHING then
+		if bobber then
 			bobber.CFrame = CFrame.new(goal)
 			bobber.AssemblyLinearVelocity = Vector3.zero
 		end
@@ -2673,7 +2674,7 @@ task.spawn(function()
 	local readySince, outSince
 	local extra = 0
 	while A.alive do
-		task.wait(0.1)
+		task.wait(cfg.instant and 0.03 or 0.1)
 		local tool, state = heldRod()
 		A.noRod = tool == nil
 		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
@@ -3553,6 +3554,47 @@ end
 
 A.setSpeed = setSpeed
 
+-- The game shows the reel and waits 2 seconds before it runs. The server marks you as Reeling at about the same time and takes no finish before that.
+-- This runs the reel at once and sends the finish shortly after the mark. Fish with attacks of their own keep the normal start.
+A.FINISH = 0 -- seconds between the mark and the finish
+function A.headStart(r, rec)
+	local info, char = require(RS.shared.modules.library.fish)[rec.fish], player.Character
+	wake()
+	if not cfg.early or not cfg.reel or r.mock or not char or type(info) ~= "table" or type(info.ClientFishingPassives) == "table" and next(info.ClientFishingPassives) then return end
+	if r.ready or r._preload_tasks > 0 or char:GetAttribute("Reeling") then return end
+	local list, waiting = r.trove._objects, nil
+	for i = #list, 1, -1 do
+		local job = type(list[i]) == "table" and list[i][1]
+		if type(job) == "thread" and coroutine.status(job) == "suspended" then
+			waiting = job
+			break
+		end
+	end
+	if not waiting then return end
+	local finish, ended, marked = r.EndMinigame, false, nil
+	r.trove:Add(char:GetAttributeChangedSignal("Reeling"):Connect(function()
+		if char:GetAttribute("Reeling") then marked = marked or os.clock() end
+	end))
+	r.EndMinigame = function(self, result)
+		if ended then return end
+		ended = true
+		if result == nil then result = self.progress >= 100 end
+		self.active = false
+		rec.reeled = os.clock() - (rec.began or os.clock())
+		task.spawn(function()
+			local t0 = os.clock()
+			while A.reel == self and os.clock() - t0 < 12 and not (marked and os.clock() - marked >= A.FINISH) do task.wait() end
+			if A.reel ~= self then return end
+			wake()
+			finish(self, result)
+		end)
+	end
+	task.cancel(waiting)
+	rec.headStart = true
+	r.active, r.ready = true, true
+	r.OnReady:Fire()
+end
+
 table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	if not A.alive then return end
 	local rec = { fish = r.fish and r.fish.Name, speed = cfg.speed, frames = 0, on = 0, mock = r.mock ~= nil, now = 0, dt = 0.05, early = 0, zones = {}, ticks = {} }
@@ -3577,6 +3619,8 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		A.bossAreas.attach(r, rec)
 		local ok, e = pcall(A.smooth, r, rec)
 		if ok then frameDone = e else log("smooth reel: " .. tostring(e)) end
+		local fine, why = pcall(A.headStart, r, rec)
+		if not fine then log("early reel: " .. tostring(why)) end
 	end)
 	r.OnRenderStep:Connect(function(dt)
 		if frameDone then frameDone() end
@@ -3631,7 +3675,7 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		end
 		log(string.format("reel %s: %s, perfect=%s, %.2fs, on fish %.1f%%, speed x%.2f",
 			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed)
-			.. (rec.splits and string.format(", %d slow frames smoothed", rec.splits) or "") .. (rec.held and string.format(", held %d times", rec.held) or ""))
+			.. (rec.splits and string.format(", %d slow frames smoothed", rec.splits) or "") .. (rec.held and string.format(", held %d times", rec.held) or "") .. (rec.headStart and string.format(", early, reeled in %.2fs", rec.reeled or 0) or ""))
 		if rec.boss or rec.swords or rec.holes then
 			log(string.format("  %s: dodged %d, hit %d, caught %d, missed %d, swords %d, holes %d", rec.boss or "rod",
 				rec.dodged or 0, rec.hit or 0, rec.caught or 0, rec.missed or 0, rec.swords or 0, rec.holes or 0))
@@ -7053,6 +7097,7 @@ A.controls.castDelay = pace:Slider({
 	callback = bind("castDelay"),
 })
 A.controls.instant = pace:Toggle({ name = "Instant cast", desc = "Throws at once and puts the bobber straight into the water", value = cfg.instant, callback = bind("instant") })
+A.controls.early = pace:Toggle({ name = "Reel head start", desc = "Fills the bar while the game still waits, so you finish as soon as it allows. Not for bosses", value = cfg.early, callback = bind("early") })
 A.controls.speed = pace:Slider({
 	name = "Reel speed", desc = "How fast the reel runs. 1x is normal", min = 1, max = 3, step = 0.25, value = cfg.speed,
 	format = function(v) return string.format("%gx", v) end,
