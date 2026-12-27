@@ -2603,44 +2603,40 @@ local function click()
 	end)
 end
 
--- The nearest water you face, up to a normal throw away. A pool that ranks higher, like a hunt, wins over closer water.
--- Water is terrain, a tagged part, or a fishing area in the open air. Returns nil when there is only land.
+-- Follows the arc of a normal cast to the water it meets, so Instant cast lands where a normal one does.
+-- A bobber leaves at 34 studs a second forward and 45 up. Water is terrain, a tagged part, or a fishing area in the open air.
+-- Returns nil when the arc meets land, then the bobber flies by itself.
 function A.landing(root)
 	local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
 	if flat.Magnitude < 0.1 then return nil end
 	flat = flat.Unit
-	local lib = require(RS.shared.modules.library.fish.zones)
-	wake()
 	local params = RaycastParams.new()
-	params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active }
-	local near = {}
-	for _, z in workspace.zones.fishing:GetChildren() do
-		if z:IsA("BasePart") and ((z.Position - root.Position) * Vector3.new(1, 0, 1)).Magnitude < z.Size.Magnitude / 2 + 70 then table.insert(near, z) end
-	end
-	local function wet(d)
-		local at = root.Position + flat * d
-		local hit = workspace:Raycast(at + Vector3.new(0, 5, 0), Vector3.new(0, -600, 0), params)
-		if hit and hit.Material ~= Enum.Material.Water and not hit.Instance:HasTag("PartWater") then return nil end
-		local top, rank
-		for _, z in near do
-			local y = z.Position.Y + z.Size.Y / 2
-			local p = z.CFrame:PointToObjectSpace(Vector3.new(at.X, hit and hit.Position.Y or z.Position.Y, at.Z))
-			if math.abs(p.X) < z.Size.X / 2 and math.abs(p.Z) < z.Size.Z / 2 and (hit and math.abs(p.Y) < z.Size.Y / 2 + 3 or not hit and y < root.Position.Y) then
-				local info = lib[z.Name]
-				rank = math.max(rank or 0, type(info) == "table" and tonumber(info.Priority) or 0)
-				if not hit and (not top or y > top) then top = y end
+	params.FilterDescendantsInstances = { player.Character, workspace.zones, workspace.active, workspace:FindFirstChild("Pets") }
+	local from = root.Position + flat * 2.5 + Vector3.new(0, 5, 0)
+	local last = from
+	for i = 1, 100 do
+		local s = i * 0.04
+		local at = from + flat * 34.4 * s + Vector3.new(0, 45 * s - 98 * s * s, 0)
+		local hit = workspace:Raycast(last, at - last, params)
+		if hit then
+			if hit.Material == Enum.Material.Water or hit.Instance:HasTag("PartWater") then return hit.Position end
+			if hit.Instance.CanCollide then return nil end
+		elseif at.Y < last.Y then
+			for _, z in workspace.zones.fishing:GetChildren() do
+				if z:IsA("BasePart") then
+					local top = z.Position.Y + z.Size.Y / 2
+					if top < last.Y and top >= at.Y then
+						local p = z.CFrame:PointToObjectSpace(at)
+						if math.abs(p.X) < z.Size.X / 2 and math.abs(p.Z) < z.Size.Z / 2 and not workspace:Raycast(at, Vector3.new(0, -600, 0), params) then
+							return Vector3.new(at.X, top - 6, at.Z)
+						end
+					end
+				end
 			end
 		end
-		if hit then return hit.Position, rank or 0 end
-		return top and Vector3.new(at.X, top - 6, at.Z) or nil, rank
+		last = at
 	end
-	local best, score
-	for d = 9, 60, 3 do
-		-- A few studs of water on both sides keep the bobber off the shore.
-		local p, rank = wet(d)
-		if p and (not score or rank > score) and wet(d - 3) and wet(d + 3) then best, score = p, rank end
-	end
-	return best
+	return nil
 end
 
 -- Holds the bobber in the water until the game starts the bite.
