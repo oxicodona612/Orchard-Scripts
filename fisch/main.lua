@@ -2813,7 +2813,7 @@ for _, a in { 1, 2, 3, 5, 7, 10, 14, 19, 26 } do
 	end
 end
 
-local function rollout(r, rod, path, first, s1, s2, limit, hits, free, flee)
+local function rollout(r, rod, path, first, s1, s2, limit, hits, free, flee, pulls)
 	local half = r.barSize / 2
 	local lo, hi = r.minBarPosition + half, r.maxBarPosition - half
 	local pos, vel, acc = r.barPosition, rod.CurrentVelocity, rod.CurrentAcceleration
@@ -2829,6 +2829,14 @@ local function rollout(r, rod, path, first, s1, s2, limit, hits, free, flee)
 		end
 		local target = dir * top
 		if (pos <= lo and target < 0) or (pos >= hi and target > 0) then target = 0 end
+		if pulls then
+			for _, w in pulls do
+				if i * STEP <= w[2] then
+					local gap = w[1] - pos
+					vel += math.sign(gap) * (1 - math.abs(gap)) * w[3] * STEP
+				end
+			end
+		end
 		vel, acc = smoothDamp(vel, target, acc, smooth, STEP)
 		pos = pos + vel * STEP
 		if pos <= lo then
@@ -3068,19 +3076,23 @@ do
 
 	-- Whirlpools shrink the bar and fill the danger meter, and a full meter loses the fish.
 	-- Progress fills the meter too. Losing a little progress empties it 8 times as fast, so the bar steps off for a moment.
+	-- Each whirlpool also drags the bar toward itself, and the planner counts that drag in.
 	function BOSS.VeiledCharybdisBehavior(p, r, rec)
 		local half = p.config.WhirlpoolSize / 2
 		return function()
 			for i = #rec.zones, 1, -1 do
 				if rec.zones[i].name == "whirlpool" then table.remove(rec.zones, i) end
 			end
+			rec.pulls = nil
 			for _, w in p.whirpools or {} do
+				rec.pulls = rec.pulls or {}
+				table.insert(rec.pulls, { w.position, w.lifetime, p.config.WhirlpoolPullPower or 0 })
 				add(rec, "whirlpool", w.position - half, w.position + half, w.lifetime, 0, 0, { rate = 12, starts = 0 })
 			end
 			local danger = p.veiledActive and p.currentDanger or 0
-			if danger >= 78 and r.progress > 30 then
+			if danger >= 65 and r.progress > 30 then
 				rec.flee = true
-			elseif danger <= 30 or r.progress < 18 then
+			elseif danger <= 25 or r.progress < 18 then
 				rec.flee = false
 			end
 		end
@@ -3319,10 +3331,11 @@ local function steer(r, rec)
 		return
 	end
 	local path = free and A.bossAreas.CENTER or fishPath(r)
+	local pulls = dodge and rec.pulls or nil
 	local bestDir, best = rod.CurrentInputDirection, math.huge
 	for _, first in { bestDir, -bestDir } do
 		for _, plan in PLANS do
-			local c = rollout(r, rod, path, first, plan[1], plan[2], best, hits, free, flee)
+			local c = rollout(r, rod, path, first, plan[1], plan[2], best, hits, free, flee, pulls)
 			if c < best then best, bestDir = c, first end
 		end
 	end
@@ -3380,6 +3393,8 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	end
 	-- These need every bit of progress and a steady hand.
 	if A.runsAway(r) then rec.runner, rec.slipAt, rec.speed = true, nil, math.min(rec.speed, 2) end
+	-- Charybdis gains progress slowly, so one bad second costs a lot.
+	if tostring(rec.fish):find("Charybdis") then rec.careful, rec.slipAt, rec.speed = true, nil, math.min(rec.speed, 2) end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
 	r.OnLoad:Connect(function() A.bossAreas.attach(r, rec) end)
@@ -3387,7 +3402,7 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		rec.now += dt
 		rec.dt += (math.min(dt, 0.3) - rec.dt) * 0.1
 		-- Big steps throw the bar past the wall, so a low frame rate gets the normal reel speed.
-		if rec.runner and rec.speed > 1 and rec.dt > 0.038 and rec.frames > 15 then
+		if (rec.runner and rec.dt > 0.038 or rec.careful and rec.dt > 0.065) and rec.speed > 1 and rec.frames > 15 then
 			rec.speed = 1
 			setSpeed(1)
 		end
