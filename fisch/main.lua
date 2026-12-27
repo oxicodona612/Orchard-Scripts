@@ -176,6 +176,7 @@ local cfg = {
 	cast = false,    -- cast again whenever the rod is ready
 	castDelay = 0.5, -- seconds between a finished cast and the next one
 	instant = false, -- throw without charging and put the bobber straight into the water
+	knife = false,   -- report the Black Fairy's start knife as a drop
 	early = false,   -- reel normal fish while the game still waits to start the reel
 	shake = true,
 	reel = true,
@@ -2687,13 +2688,54 @@ local function doCast(state)
 	return false
 end
 
+-- After a catch the rod takes a moment to come up. This sends the next cast during that moment, so it arrives when the rod is ready.
+-- The server turns it down when it is too soon, then the normal cast follows.
+function A.quickCast(tool, state)
+	local call = require(RS.packages.Net):RemoteFunction("FishingRod/Cast", -1)
+	wake()
+	A.charging = true
+	local ok, yes = pcall(call.InvokeServer, call, dice:NextNumber(94, 97), true)
+	A.charging = false
+	wake()
+	if not ok or not yes then
+		A.tooSoon = (A.tooSoon or 0) + 1
+		return false
+	end
+	local from = os.clock()
+	while A.alive and state.Value <= READY and os.clock() - from < 1 do task.wait() end
+	if state.Value <= READY then return false end
+	A.casts += 1
+	A.quickCasts = (A.quickCasts or 0) + 1
+	log(string.format("cast %d, early", A.casts))
+	task.spawn(A.sink, tool, state)
+	return true
+end
+
 task.spawn(function()
 	local readySince, outSince
 	local extra = 0
+	local before, tried = 0, false -- the rod's state a moment ago, one early cast for each catch
 	while A.alive do
-		task.wait(cfg.instant and 0.03 or 0.1)
+		-- Every frame right after a catch, so no time gets lost.
+		task.wait(cfg.instant and before < 7 and 0.03 or not cfg.instant and 0.1 or nil)
 		local tool, state = heldRod()
 		A.noRod = tool == nil
+		local now9 = state and state.Value or 0
+		if now9 == 9 then tried = false end
+		if cfg.instant and not cfg.natural and cfg.cast and cfg.castDelay == 0 and now9 == 2 and before == 9 and not tried and not (A.selling or A.putAway or A.travelling or A.hunting)
+			and not workspace:GetAttribute("ClientCutsceneRunning") and not player:GetAttribute("BlockCast") and not tool:GetAttribute("BlockCast") and not player:GetAttribute("RodEquipInProgress") then
+			local body = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			if body and body.Health > 0 and body.MoveDirection.Magnitude < 0.1 and body:GetState() ~= Enum.HumanoidStateType.Swimming then
+				tried = true
+				local fine, why = pcall(A.quickCast, tool, state)
+				if not fine then
+					A.charging = false
+					log("early cast: " .. tostring(why))
+				end
+				now9 = state.Value
+			end
+		end
+		before = now9
 		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
 		if not (cfg.cast or A.forceCast) or A.selling or A.putAway or not tool or not hum or hum.Health <= 0 then
 			readySince, outSince = nil, nil
@@ -3603,6 +3645,7 @@ function A.headStart(r, rec)
 			while A.reel == self and os.clock() - t0 < 12 and not (marked and os.clock() - marked >= A.FINISH) do task.wait() end
 			if A.reel ~= self then return end
 			wake()
+			self.cleanup_delay = math.min(self.cleanup_delay, 0.7) -- the next reel waits until this one is gone
 			finish(self, result)
 		end)
 	end
@@ -3631,6 +3674,19 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	if A.isDragon(rec.fish) or known and timed then rec.slipAt, rec.speed = nil, 3 end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
+	-- The knife at the start of a reel counts as a hit but not as a drop. A drop has a chance to turn the fish Purgatorial.
+	if not r.mock then
+		local hook = r.BuildEndingData
+		local build = hook.InvokeAsync
+		hook.InvokeAsync = function(self, ...)
+			local data = build(self, ...)
+			if cfg.knife and type(data) == "table" and data.BlackFairyJudgment_Drops == 0 and (data.BlackFairyJudgment_Hits or 0) >= 1 then
+				data.BlackFairyJudgment_Drops = 1
+				rec.knife = true
+			end
+			return data
+		end
+	end
 	local frameDone
 	r.OnLoad:Connect(function()
 		A.bossAreas.attach(r, rec)
@@ -7022,6 +7078,7 @@ local auto = fishing:Section("Automation")
 A.controls.cast = auto:Toggle({ name = "Auto cast", desc = "Recasts while you hold a rod and stand still", value = cfg.cast, callback = bind("cast") })
 A.controls.shake = auto:Toggle({ name = "Auto shake", desc = "Clicks the shake popups after a cast", value = cfg.shake, callback = bind("shake") })
 A.controls.reel = auto:Toggle({ name = "Auto reel", desc = "Holds the bar on the fish", value = cfg.reel, callback = bind("reel") })
+A.controls.knife = auto:Toggle({ name = "Count the start knife", desc = "Black Fairy only. More Purgatorial fish, but the server sees a drop it did not expect", value = cfg.knife, callback = bind("knife") })
 A.controls.bossMoves = auto:Toggle({ name = "Boss and rod moves", desc = "Auto reel leaves attacks, catches prizes and times the Black Fairy", value = cfg.bossMoves, callback = bind("bossMoves") })
 A.controls.pull = auto:Toggle({ name = "Auto pull", desc = "Clicks the buttons after you harpoon a fish", value = cfg.pull, callback = bind("pull") })
 
