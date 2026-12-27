@@ -3337,7 +3337,7 @@ local function steer(r, rec)
 	local free, flee = dodge and rec.free, dodge and rec.flee
 	local hits = dodge and A.bossAreas.ahead(r, rec) or nil
 	if not free and not flee and not hits and A.runsAway(r) then
-		local dir = A.pin(rod, r.fishPosition, r.barPosition, r.barSize, r.minFishPosition, r.maxFishPosition, r.minBarPosition, r.maxBarPosition, r.barMoveSpeed, r.accel, math.clamp(rec.dt, 1e-3, 0.15))
+		local dir = A.pin(rod, r.fishPosition, r.barPosition, r.barSize, r.minFishPosition, r.maxFishPosition, r.minBarPosition, r.maxBarPosition, r.barMoveSpeed, r.accel, math.clamp(rec.step or rec.dt, 1e-3, 0.15))
 		if dir ~= rod.CurrentInputDirection then
 			if dir == 1 then rod:InputBegan() else rod:InputEnded() end
 		end
@@ -3386,6 +3386,82 @@ local function slip(r, rec)
 	return true
 end
 
+-- One pass of the reel's brain. Runs once a frame, and between the small steps of a slow frame.
+function A.think(r, rec)
+	if r.onbar then rec.on += 1 end
+	rec.frames += 1
+	if not (cfg.reel or A.hunting) then return end
+	if not slip(r, rec) then steer(r, rec) end
+end
+
+-- The game moves the bar and the fish once per frame, so at 10 FPS and 3x speed one step spans 0.3 seconds and the fish is gone.
+-- This splits a long frame into short steps of the game's own code and steers between them. 8 FPS then reels like 60.
+A.LONG, A.SHORT = 0.04, 1 / 30
+function A.smooth(r, rec)
+	local parts, real, mine, done = {}, {}, {}, {}
+	for name, part in r.core do
+		if name == "rod" or name == "fish" or name == "minigame" or name == "markers" then
+			table.insert(parts, part)
+			real[part] = part.Tick
+		end
+	end
+	local function whole()
+		for _, part in parts do
+			-- Another effect took over this part, so the frame stays in one piece.
+			if part.Tick ~= mine[part] then return false end
+		end
+		return true
+	end
+	local function split(dt)
+		local n = math.ceil(dt / A.SHORT)
+		-- A slow PC gets longer steps, so the planning stays under a quarter of the frame.
+		if rec.cost then n = math.min(n, math.max(math.ceil(dt * 12), math.floor(0.25 * dt / math.max(rec.speed, 1) / rec.cost))) end
+		n = math.max(n, 1)
+		local step = dt / n
+		rec.step = step
+		for i = 1, n do
+			for _, part in parts do
+				if not part.Disabled then real[part](part, step) end
+			end
+			if not r.active or i == n then break end
+			rec.now += step
+			rec.early += step
+			local t = os.clock()
+			local ok, e = pcall(A.think, r, rec)
+			if not ok and not rec.thinkError then
+				rec.thinkError = true
+				log("reel step: " .. tostring(e))
+			end
+			t = os.clock() - t
+			rec.cpu = (rec.cpu or 0) + t
+			rec.cost = rec.cost and rec.cost + (t - rec.cost) * 0.1 or t
+			r:Update(step)
+		end
+		rec.splits = (rec.splits or 0) + 1
+	end
+	for _, part in parts do
+		mine[part] = function(self, dt)
+			if done[part] then
+				done[part] = nil
+				return
+			end
+			if not A.alive or not r.active or dt <= A.LONG or not whole() then return real[part](self, dt) end
+			for _, other in parts do done[other] = other ~= part or nil end
+			split(dt)
+		end
+		part.Tick = mine[part]
+	end
+	-- Runs at the end of each frame.
+	return function()
+		table.clear(done)
+	end
+end
+
+function A.isDragon(name)
+	name = tostring(name)
+	return name:find("Colossal") ~= nil and name:find("Dragon") ~= nil
+end
+
 local baseSpeed = player:GetAttribute("MinigameSpeedMulti")
 local function setSpeed(mult)
 	if mult == 1 then
@@ -3399,7 +3475,7 @@ A.setSpeed = setSpeed
 
 table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	if not A.alive then return end
-	local rec = { fish = r.fish and r.fish.Name, speed = cfg.speed, frames = 0, on = 0, mock = r.mock ~= nil, now = 0, dt = 0.05, zones = {}, ticks = {} }
+	local rec = { fish = r.fish and r.fish.Name, speed = cfg.speed, frames = 0, on = 0, mock = r.mock ~= nil, now = 0, dt = 0.05, early = 0, zones = {}, ticks = {} }
 	if cfg.natural then
 		rec.speed = math.max(1, cfg.speed * dice:NextNumber(0.85, 1))
 		if not chance(cfg.perfectCatch) then rec.slipAt = dice:NextNumber(45, 80) end
@@ -3408,11 +3484,22 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 	if A.runsAway(r) then rec.runner, rec.slipAt, rec.speed = true, nil, math.min(rec.speed, 2) end
 	-- Charybdis gains progress slowly, so one bad second costs a lot.
 	if tostring(rec.fish):find("Charybdis") then rec.careful, rec.slipAt, rec.speed = true, nil, math.min(rec.speed, 2) end
+	-- A colossal dragon takes back a third of your progress about every 7 seconds of real time.
+	-- At normal speed the reel gains less than that, so even a perfect one never ends. At 3x it wins.
+	if A.isDragon(rec.fish) then rec.dragon, rec.slipAt, rec.speed = true, nil, 3 end
 	A.current, A.reel = rec, r
 	setSpeed(rec.speed)
-	r.OnLoad:Connect(function() A.bossAreas.attach(r, rec) end)
+	local frameDone
+	r.OnLoad:Connect(function()
+		A.bossAreas.attach(r, rec)
+		local ok, e = pcall(A.smooth, r, rec)
+		if ok then frameDone = e else log("smooth reel: " .. tostring(e)) end
+	end)
 	r.OnRenderStep:Connect(function(dt)
-		rec.now += dt
+		if frameDone then frameDone() end
+		rec.now += dt - rec.early
+		rec.early = 0
+		if dt <= A.LONG then rec.step = nil end
 		rec.dt += (math.min(dt, 0.3) - rec.dt) * 0.1
 		-- Big steps throw the bar past the wall, so a low frame rate gets the normal reel speed.
 		if (rec.runner and rec.dt > 0.038 or rec.careful and rec.dt > 0.065) and rec.speed > 1 and rec.frames > 15 then
@@ -3421,10 +3508,8 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		end
 		if not A.alive or not r.active then return end
 		rec.began = rec.began or os.clock()
-		rec.frames = rec.frames + 1
-		if r.onbar then rec.on = rec.on + 1 end
+		local t = os.clock()
 		if cfg.reel or A.hunting then
-			local t = os.clock()
 			if cfg.bossMoves then
 				for _, f in rec.ticks do
 					local ok, e = pcall(f)
@@ -3434,9 +3519,9 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 					end
 				end
 			end
-			if not slip(r, rec) then steer(r, rec) end
-			rec.cpu = (rec.cpu or 0) + os.clock() - t
 		end
+		A.think(r, rec)
+		rec.cpu = (rec.cpu or 0) + os.clock() - t
 	end)
 	-- Covers reels the server aborts, which never reach OnMinigameEnd.
 	r.Destroying:Connect(function()
@@ -3455,7 +3540,8 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 			A.onCatch(rec)
 		end
 		log(string.format("reel %s: %s, perfect=%s, %.2fs, on fish %.1f%%, speed x%.2f",
-			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed))
+			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed)
+			.. (rec.splits and string.format(", %d slow frames smoothed", rec.splits) or ""))
 		if rec.boss or rec.swords or rec.holes then
 			log(string.format("  %s: dodged %d, hit %d, caught %d, missed %d, swords %d, holes %d", rec.boss or "rod",
 				rec.dodged or 0, rec.hit or 0, rec.caught or 0, rec.missed or 0, rec.swords or 0, rec.holes or 0))
