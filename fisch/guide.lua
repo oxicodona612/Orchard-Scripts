@@ -80,7 +80,9 @@ local SUIT = { "Get a Glimmerfin Suit from Dr. Glimmerfin at the Veil Research P
 local WARM = { "Get warm: Glimmerfin Suit level 2, or a Winter Cloak for 7,500 C$ here", gear = { "Glimmerfin Suit", "Winter Cloak" }, at = V(20170, 780, 5720) }
 local AIR = { "Buy an oxygen tank at the Northern Summit shop, 1,000 C$ and up. The climb kills you without one", gear = "Oxygen Tank", at = V(19521, 133, 5329) }
 local MASK = { "Buy a Gas Mask, 75,000 C$ from the shop before the Toxic Cave", gear = "Gas Mask", at = V(-2987, 121, -2091) }
-local SINK = { "You land on the floor of the big shaft, 880 studs below the sea", at = V(3224, -753, 901), near = 90 }
+local SINK = { "You land on the ledge at the bottom of the big shaft, 880 studs below the sea", at = V(3214, -755.8, 905), near = 24 }
+-- The halls below are guarded, so you swim in yourself. Inside Tidefall you teleport to the doors of the others.
+local EDGE = { "Swim 45 studs west and down into the dip in the floor. That is the edge of Tidefall", at = V(3176, -774, 909), zone = "Tidefall", walk = true }
 local GROVE = { "You land at the Toxic Grove entrance. Put your Gas Mask on", spot = "Toxic Grove entrance", at = V(-2963, -307, -2168) }
 local DIP = { "You land on the ledge in Vertigo's Dip, the big pit", at = V(-100, -730, 1210) }
 local HOLE = { "Dive through the opening in the middle of the Atlantis floor", at = V(-4295, -610, 1810) }
@@ -124,12 +126,17 @@ local ROUTES = {
 		{ "You land in the first layer, inside Bellona's arena", at = V(-8555, -2361, 739), old = true }, { "Go to the water of this layer", zone = "Bellona's Frenzy of War" } },
 
 	-- Tidefall
-	["Tidefall"] = { SINK, { "Keep going down. The first water below the shaft is Tidefall", zone = "Tidefall" } },
-	["Sunken Reliquary"] = { SINK, { "Leave the shaft at the bottom and go north to the pillared hall", zone = "Sunken Reliquary" } },
-	["Coral Bastion"] = { SINK, { "Leave the shaft at the bottom and go west to the coral halls", zone = "Coral Bastion" } },
-	["Collapsed Ruins"] = { SINK, { "Leave the shaft at the bottom and go south to the ruins", zone = "Collapsed Ruins" } },
-	["Crowned Ruins"] = { SINK, { "Leave the shaft at the bottom and go south to the Collapsed Ruins", zone = "Collapsed Ruins" },
-		{ "Go on south to the golden castle", zone = "Crowned Ruins" } },
+	["Tidefall"] = { SINK, EDGE, { "You land beside the Tidefall water", at = V(2993, -1112, 774) } },
+	["Sunken Reliquary"] = { SINK, EDGE, { "You land at the open side of the Reliquary, facing north", at = V(2930, -1099.7, 556), near = 14 },
+		{ "Walk north a few steps to enter", at = V(2930, -1100, 535), zone = "Sunken Reliquary", walk = true }, { "You land beside the water", at = V(2878, -1100.5, -144) } },
+	["Coral Bastion"] = { SINK, EDGE, { "You land at the coral halls, facing west", at = V(2672, -1105, 855), near = 14 },
+		{ "Walk west a few steps to enter", at = V(2650, -1105, 855), zone = "Coral Bastion", walk = true }, { "You land beside the water", at = V(2424, -1098, 832) } },
+	["Collapsed Ruins"] = { SINK, EDGE, { "You land at the north side of the ruins", at = V(2870, -1103, 1325), near = 14 },
+		{ "Walk south 30 studs to enter", at = V(2870, -1103, 1360), zone = "Collapsed Ruins", walk = true }, { "You land beside the water", at = V(3082, -1137, 1744) } },
+	["Crowned Ruins"] = { SINK, EDGE, { "You land at the north side of the Collapsed Ruins", at = V(2870, -1103, 1325), near = 14 },
+		{ "Walk south 30 studs to enter the ruins", at = V(2870, -1103, 1360), zone = "Collapsed Ruins", walk = true },
+		{ "You land at the north side of the golden castle", at = V(3055, -1084.5, 1885), near = 14 },
+		{ "Walk south 20 studs to enter", at = V(3055, -1085, 1910), zone = "Crowned Ruins", walk = true }, { "You land beside the water", at = V(3143.5, -1128, 2219) } },
 	["Skycrest"] = { { "You arrive on the sea under the island", sea = V(3224, 126, 925), near = 120 }, { "Swim up the waterfall, about 1,250 studs, onto the floating island", zone = "Skycrest" } },
 
 	-- Mariana's Veil
