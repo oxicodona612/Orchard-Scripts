@@ -203,6 +203,7 @@ local cfg = {
 	worth = true,    -- inventory worth beside your money
 	mintWorth = true, -- what your event fish are worth in Peppermints
 	cageAuto = false, -- claim crab cages as they fill
+	totemBuy = 5, -- Aurora Totems bought in one run
 	cageCount = 200, -- crab cages placed at once, 200 = all
 	sellButton = true, -- Sell all button beside the inventory worth
 	hookName = true, -- names the fish on your line above the reel bar
@@ -6860,49 +6861,37 @@ function A.toJack()
 	end)
 end
 
--- Opens the chests of your repaired maps, all of them or only the one with that id. You hover beside each chest, so it needs
--- no ground: a chest opens from 14 studs, also through sand, water and walls. An opened map leaves your inventory.
-function A.openChests(only)
-	if A.chestRun then return end
-	local run = { on = true, done = 0, total = 0, lost = 0 }
-	A.chestRun = run
+-- A trip where you hover from spot to spot, so it needs no ground. It waits for your catch, holds the next cast and brings you
+-- back with the same rod in your hand. body(go, start, hum) flies you with go(position) and returns the closing words.
+function A.hover(run, waiting, body)
 	local hold, beat, text, mine
 	local ok, e = pcall(function()
 		local block, char, hum = travelBlock()
-		if block == "Finish your catch first" then
-			hold = A.putAway or {}
-			A.putAway = hold
-			notify("Opens the chests after this catch")
-			local t0 = os.clock()
-			while block == "Finish your catch first" and run.on and A.alive and os.clock() - t0 < 60 do
+		local t0 = os.clock()
+		if block == "Finish your catch first" or A.putAway then
+			notify(waiting)
+			-- Another tool of the script finishes its own turn first.
+			while A.putAway and run.on and A.alive and os.clock() - t0 < 30 do task.wait() end
+			if not A.putAway then
+				hold = {}
+				A.putAway = hold
+			end
+			repeat
 				task.wait()
 				block, char, hum = travelBlock()
-			end
+			until block ~= "Finish your catch first" or not run.on or not A.alive or os.clock() - t0 > 60
 		end
 		if not run.on then return end
-		if block or A.travelling or A.selling or A.searching then
+		if block or A.travelling or A.selling or A.searching or A.putAway ~= hold then
 			text = block or "Wait until you arrive"
 			return
 		end
-		hold = hold or A.putAway or {}
+		hold = hold or {}
 		A.putAway = hold
 		A.travelling, mine = true, true
 		local root, before = char.PrimaryPart, char:FindFirstChildOfClass("Tool")
 		local goHome, hadFloor = rememberPlace(root), floorUnder(root)
 		local start = goHome()
-		local inventory = require(RS.client.legacyControllers.DataController).InventoryReplicator
-		local left, skipped = {}, 0
-		for _, m in A.maps() do
-			if m.repaired and (not only or m.id == only) then
-				m.pos = Vector3.new(m.x, m.y, m.z)
-				if A.barred(m.pos, start.Position) or A.deadly(m.pos) then skipped += 1 else table.insert(left, m) end
-			end
-		end
-		run.total = #left
-		if #left == 0 then
-			text = skipped > 0 and "The game guards that area" or "You have no repaired maps"
-			return
-		end
 		hum:UnequipTools()
 		local at
 		beat = RunService.Heartbeat:Connect(function()
@@ -6911,18 +6900,64 @@ function A.openChests(only)
 				root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
 			end
 		end)
-		local pause, misses, from = 0.3, 0, start.Position
-		while #left > 0 and run.on and A.alive and hum.Health > 0 and misses < 3 do
-			local pick = 1
-			for i, m in left do
-				if (m.pos - from).Magnitude < (left[pick].pos - from).Magnitude then pick = i end
+		local fine, words = pcall(body, function(p) at = CFrame.new(p) * start.Rotation end, start.Position, hum)
+		local flew = at ~= nil
+		at = nil
+		beat:Disconnect()
+		if hum.Health > 0 then
+			if flew then settle(char, root, goHome, hadFloor, start) end
+			if before and before.Parent == player.Backpack then hum:EquipTool(before) end
+		end
+		if not fine then error(words, 0) end
+		text = words
+	end)
+	if beat then beat:Disconnect() end
+	if hold and A.putAway == hold then A.putAway = nil end
+	if mine then A.travelling = false end
+	if not ok then
+		log("flight error", e)
+		text = "Something broke, see the console"
+		local root = player.Character and player.Character.PrimaryPart
+		if root then root.Anchored = false end
+	end
+	if text then
+		log(text)
+		if A.alive then notify(text) end
+	end
+end
+-- Takes the entry closest to a point out of a list. Entries have a pos.
+function A.nearestOf(list, from)
+	local pick = 1
+	for i, x in list do
+		if (x.pos - from).Magnitude < (list[pick].pos - from).Magnitude then pick = i end
+	end
+	return table.remove(list, pick)
+end
+
+-- Opens the chests of your repaired maps, all of them or only the one with that id. A chest opens from 14 studs, also through
+-- sand, water and walls. An opened map leaves your inventory.
+function A.openChests(only)
+	if A.chestRun then return end
+	local run = { on = true, done = 0, total = 0, lost = 0 }
+	A.chestRun = run
+	A.hover(run, "Opens the chests after this catch", function(go, from, hum)
+		local inventory = require(RS.client.legacyControllers.DataController).InventoryReplicator
+		local left, skipped, misses, home = {}, 0, 0, from
+		for _, m in A.maps() do
+			if m.repaired and (not only or m.id == only) then
+				m.pos = Vector3.new(m.x, m.y, m.z)
+				if A.barred(m.pos, home) or A.deadly(m.pos) then skipped += 1 else table.insert(left, m) end
 			end
-			local m = table.remove(left, pick)
+		end
+		run.total = #left
+		if #left == 0 then return skipped > 0 and "The game guards that area" or "You have no repaired maps" end
+		while #left > 0 and run.on and A.alive and hum.Health > 0 and misses < 3 do
+			local m = A.nearestOf(left, from)
 			from = m.pos
 			local gone = false
-			for try, off in { Vector3.new(0, 5, 0), Vector3.new(0, 5, 0), Vector3.new(0, 1, 0), Vector3.new(0, 9, 0) } do
-				at = CFrame.new(m.pos + off) * start.Rotation
-				task.wait((run.done == 0 and 0.8 or pause) + (try - 1) * 0.3) -- the first jump takes the server longer
+			for try, up in { 5, 5, 1, 9 } do
+				go(m.pos + Vector3.new(0, up, 0))
+				task.wait((run.done == 0 and 0.8 or 0.3) + (try - 1) * 0.3) -- the first jump takes the server longer
 				if hum.Health <= 0 or not A.alive then break end
 				RS.events.open_treasure:FireServer(m.id)
 				local t0 = os.clock()
@@ -6931,7 +6966,6 @@ function A.openChests(only)
 					gone = inventory.Data.Inventory[m.id] == nil
 				until gone or os.clock() - t0 > 1.2
 				if gone then break end
-				run.tries = (run.tries or 0) + 1
 			end
 			if gone then
 				run.done, misses = run.done + 1, 0
@@ -6940,30 +6974,10 @@ function A.openChests(only)
 				log("chest did not open", m.id, m.pos)
 			end
 		end
-		at = nil
-		beat:Disconnect()
-		if hum.Health > 0 then
-			settle(char, root, goHome, hadFloor, start)
-			if before and before.Parent == player.Backpack then hum:EquipTool(before) end
-		end
-		text = string.format("Opened %d of %d chests", run.done, run.total)
-		if run.lost > 0 then text ..= ", " .. run.lost .. " did not open" end
-		if skipped > 0 then text ..= ", " .. skipped .. " sit in guarded or deadly places" end
+		return string.format("Opened %d of %d chests", run.done, run.total) .. (run.lost > 0 and ", " .. run.lost .. " did not open" or "")
+			.. (skipped > 0 and ", " .. skipped .. " sit in guarded or deadly places" or "")
 	end)
-	if beat then beat:Disconnect() end
-	if A.putAway == hold then A.putAway = nil end
-	if mine then A.travelling = false end
 	A.chestRun = nil
-	if not ok then
-		log("chest error", e)
-		text = "Something broke, see the console"
-		local root = player.Character and player.Character.PrimaryPart
-		if root then root.Anchored = false end
-	end
-	if text then
-		log("chests: " .. text)
-		if A.alive then notify(text) end
-	end
 end
 
 function A.pickMap(id)
@@ -11690,6 +11704,13 @@ function A.buildTotems()
 			T.mark.Hide()
 		end
 		if not (ui.window.Visible and ui.current == A.radarTab) then return end
+		local run = T.run
+		if run then
+			A.controls.totemInfo:Set(string.format("%d of %d bought", run.done, run.want))
+		elseif os.clock() > (T.openAt or 0) then
+			T.openAt = os.clock() + 3
+			A.controls.totemInfo:Set(tostring(#T.open()))
+		end
 		local rows = {}
 		for i = 1, math.min(12, #list) do
 			local x = list[i]
@@ -11717,6 +11738,109 @@ function A.buildTotems()
 		on = v
 		pcall(refresh)
 	end })
+	-- Spots you bought far away are not loaded, but the names of your purchases tell when a whole area is done.
+	local AREA = { brine = "Brine Pool", desolate = "Desolate Deep cave", lumi = "Luminescent Cavern", jungle = "Lost Jungle", garden = "Living Garden", archives = "Ancient Archives",
+		castaway = "Castaway Cliffs", keepers = "Keepers Altar", toxic = "Toxic Grove", vertigo = "Vertigo" }
+	local function markOwned()
+		local count = {}
+		for id in Data.PlayerDataReplicator:TryIndex({ "PurchasedAuroraTotems" }) or {} do
+			local area = AREA[tostring(id):match("^%a+")]
+			if area then count[area] = (count[area] or 0) + 1 end
+		end
+		for _, s in T.spots do count[s.name] = count[s.name] and count[s.name] - 1 end
+		for _, s in T.spots do
+			if count[s.name] and count[s.name] >= 0 then s.bought = true end
+		end
+	end
+	-- Spots a run goes to: not bought, not guarded, no special gear and nothing deadly around.
+	local function open(from)
+		markOwned()
+		local list = {}
+		for _, s in scan() or {} do
+			if not s.gear and not A.barred(s.pos, from) and not A.deadly(s.pos) then table.insert(list, s) end
+		end
+		return list
+	end
+	T.open = open
+
+	local PRICE = 500000
+	-- Hovers at one spot after the other and buys through the game's own call, the one its Confirm button makes.
+	function T.buy(want)
+		if T.run then return end
+		local run = { on = true, done = 0, want = want }
+		T.run = run
+		A.hover(run, "Buys the totems after this catch", function(go, from, hum)
+			local call = require(RS.packages.Net):RemoteFunction("AuroraTotem/Purchase")
+			wake()
+			local cash = workspace.PlayerStats[player.Name].T[player.Name].Stats.coins
+			local left, misses, health, why = T.open(from), 0, hum.Health, nil
+			if #left == 0 then return "No totem spot left that you can fly to" end
+			while run.done < want and run.on and A.alive and hum.Health > 0 do
+				if #left == 0 then why = "no more spots you can fly to" break end
+				if misses >= 3 then why = "three spots in a row did not sell" break end
+				if cash.Value < PRICE then why = "not enough C$" break end
+				if hum.Health < health * 0.6 then why = "something hurt you" break end
+				local s = A.nearestOf(left, from)
+				from = s.pos
+				go(s.pos + Vector3.new(0, 5, 0))
+				task.spawn(function() pcall(player.RequestStreamAroundAsync, player, s.pos, 5) end)
+				local t0 = os.clock()
+				repeat
+					task.wait(0.1)
+					wake()
+					scan()
+				until s.model or not run.on or hum.Health <= 0 or os.clock() - t0 > 5
+				if s.bought or not run.on or hum.Health <= 0 then continue end
+				if not s.model then
+					misses += 1
+					log("no totem at " .. s.name, s.pos)
+					continue
+				end
+				local prompt = s.model:FindFirstChildWhichIsA("ProximityPrompt", true)
+				local price = prompt and tonumber((prompt.ActionText:gsub("%D", "")))
+				if price and price > PRICE then why = "the price went up to " .. commas(price) .. " C$" break end
+				go(s.pos + Vector3.new(0, 4, 0))
+				local sold, words
+				for try = 1, 3 do
+					task.wait(0.5 + try * 0.3)
+					if not run.on or hum.Health <= 0 then break end
+					local answered = false
+					task.spawn(function()
+						local ok, a, b = pcall(call.InvokeServer, call, s.model)
+						sold, words, answered = ok and a, ok and b or a, true
+					end)
+					local t1 = os.clock()
+					while not answered and os.clock() - t1 < 6 do task.wait() end
+					wake()
+					-- No answer can still be a purchase, so it never asks twice.
+					if sold or not answered or tostring(words):find("already") then break end
+				end
+				if sold then
+					s.bought, misses = true, 0
+					run.done += 1
+				elseif tostring(words):find("already") then
+					s.bought = true
+				else
+					misses += 1
+					log("totem in " .. s.name .. " was not sold: " .. tostring(words))
+				end
+			end
+			return string.format("Bought %d Aurora Totem%s", run.done, run.done == 1 and "" or "s") .. (run.done < want and why and ", " .. why or "")
+		end)
+		T.run = nil
+	end
+	A.controls.totemCount = section:Slider({ name = "How many to buy", desc = "500,000 C$ each, one per spot", min = 1, max = 30, step = 1, value = cfg.totemBuy, callback = bind("totemBuy") })
+	A.controls.totemBuy = section:Toggle({ name = "Buy Aurora Totems", desc = "Flies to each spot, buys one there and brings you back. Skips guarded and dangerous places", value = false, callback = function(v)
+		if v then
+			task.spawn(function()
+				T.buy(cfg.totemBuy)
+				if A.alive then A.controls.totemBuy:Set(false) end
+			end)
+		elseif T.run then
+			T.run.on = false
+		end
+	end })
+	A.controls.totemInfo = section:Info({ name = "Spots left to buy from", value = "" })
 	A.controls.totemGo = section:Button({ name = "Take me to it", desc = "You buy it yourself, 500,000 C$ and one per spot", text = "Go", callback = function() task.spawn(T.take) end })
 	picks = section:Picks({ max = 12, empty = "No totems left to buy", callback = function(id)
 		local s = T.spots[id]
