@@ -3069,7 +3069,7 @@ do
 		for _, z in zones do
 			local each = z.rate and z.rate * worth * STEP or z.cost * worth / math.clamp((z.to - z.from) / STEP, 1, 4)
 			-- A little room to spare on both sides.
-			local pad = z.center and 0 or z.good and -0.012 or 0.012
+			local pad = z.pad or z.center and 0 or z.good and -0.012 or 0.012
 			for i = math.max(1, math.ceil((z.from - now) / STEP)), math.min(STEPS, math.ceil((z.to - now) / STEP)) do
 				hits[i] = hits[i] or {}
 				table.insert(hits[i], { z.lo - pad, z.hi + pad, z.center, z.good or false, each })
@@ -3358,6 +3358,36 @@ do
 				local k = aim == 3 and "swords" or "holes"
 				rec[k] = (rec[k] or 0) + 1
 			end
+		end
+	end
+
+	-- Pinion's Aria drops notes on the bar. The game sets the landing spot and the fall time when a note appears, so the planner knows both.
+	-- A note counts when it touches your bar as it lands. A miss takes a tenth of your progress and shrinks the bar, so notes go before the fish.
+	-- After 7 notes in a row the fish follows your bar, and then only the notes matter.
+	BOSS["Pinion's Aria"] = function(_, r, rec)
+		local tweens = r.logicTweens
+		local create = tweens.Create
+		tweens.Create = function(self, target, info, goal, ...)
+			if A.alive and typeof(target) == "Instance" and type(goal) == "table" and typeof(goal.Position) == "UDim2" and target.Parent and target.Parent.Name == "noteContainer" then
+				local x, half = goal.Position.X.Scale, target.Size.X.Scale * 0.425
+				-- The bar gets there a little early and stays a little late, since a note lands on whichever frame comes next.
+				W.add(rec, "note", x - half, x + half, info.Time + 0.04, 2, 100, { good = true, pad = -0.03, starts = info.Time - 0.07 })
+			end
+			return create(self, target, info, goal, ...)
+		end
+		-- Accessories, companions and enchants that slash break the streak and the perfect, the same as a missed note.
+		r.OnSlash:Connect(function(_, source)
+			rec.slashes = (rec.slashes or 0) + 1
+			source = tostring(source or "Something you wear")
+			if not A.alive or r.mock or A.slashTold == source then return end
+			A.slashTold = source
+			A.notify("Take off " .. source .. " with this rod. Each slash counts as a missed note")
+		end)
+		return function()
+			local behavior = r.core.fish.MovementBehavior
+			local follows = behavior ~= nil and behavior.Name == "Follow"
+			if follows or rec.follows then rec.free = follows or nil end
+			rec.follows = follows
 		end
 	end
 
@@ -3684,6 +3714,7 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 				data.BlackFairyJudgment_Drops = 1
 				rec.knife = true
 			end
+			if type(data) == "table" and data.PinionsAria_NoteHitCount then rec.notes, rec.notesMissed = data.PinionsAria_NoteHitCount, data.PinionsAria_NoteMissCount end
 			return data
 		end
 	end
@@ -3749,6 +3780,7 @@ table.insert(conns, Reel.OnReelCreated:Connect(function(r)
 		log(string.format("reel %s: %s, perfect=%s, %.2fs, on fish %.1f%%, speed x%.2f",
 			tostring(rec.fish), won and "caught" or "lost", tostring(perfect), rec.time, rec.onPct, rec.speed)
 			.. (rec.splits and string.format(", %d slow frames smoothed", rec.splits) or "") .. (rec.held and string.format(", held %d times", rec.held) or "") .. (rec.headStart and string.format(", early, reeled in %.2fs", rec.reeled or 0) or ""))
+		if rec.notes then log(string.format("  notes: caught %d, missed %d, slashes %d", rec.notes, rec.notesMissed or 0, rec.slashes or 0)) end
 		if rec.boss or rec.swords or rec.holes then
 			log(string.format("  %s: dodged %d, hit %d, caught %d, missed %d, swords %d, holes %d", rec.boss or "rod",
 				rec.dodged or 0, rec.hit or 0, rec.caught or 0, rec.missed or 0, rec.swords or 0, rec.holes or 0))
@@ -7163,6 +7195,7 @@ local ui = UI.new({ title = "Fisch Auto", key = cfg.key, size = cfg.size, theme 
 A.ui, A.controls = ui, {}
 A.home = ui:Tab("Home")
 notify = function(s) ui:Notify(s, 3) end
+A.notify = function(s) ui:Notify(s, 8) end
 
 -- Binds a control to a cfg key and saves on change.
 local function bind(key, extra)
