@@ -11594,61 +11594,65 @@ A.buildQuests()
 
 -- Finds Aurora Totems. Each spot sells you one, so spots you bought drop off the list.
 function A.buildTotems()
-	-- name, does it need special gear, then x, y, z of each spot. From the wiki, loaded totems give the exact place.
+	-- name, does it need special gear, the game's id of each totem, then x, y, z of each spot. Loaded totems give the exact place.
 	local AREAS = {
-		{ "Brine Pool", false, -1813, -137, -3281, -1836, -103, -3321, -1716, -100, -3392 },
-		{ "Desolate Deep cave", false, -950, -232, -2751 },
-		{ "Luminescent Cavern", false, -1155, -329, -4366 },
-		{ "Crimson Cavern", false, -1161, -345, -4922, -934, -361, -4771 },
-		{ "Scoria Reach", true, -5120, 158, -1629, -5502, 153, -1962, -5219, 158, -1511, -4508, -699, -2027 },
-		{ "Terrapin", false, 15, 136, 1933 },
-		{ "Cultist Lair", true, 4376, -2009, -4728 },
-		{ "The Sanctum", true, 4453, -2710, -4600, 4376, -2706, -4749 },
-		{ "Atlantis", false, -4061, -561, 1529 },
-		{ "Poseidon Temple", false, -3552, -550, 924 },
-		{ "Zeus Trial", false, -4231, -627, 2664, -3952, -673, 2421 },
-		{ "Sunken Depths", false, -5018, -589, 1762 },
-		{ "Bellona's Frenzy of War", true, -9068, -2346, 1050, -8972, -2272, 150 },
-		{ "Apollo's Song of Light", true, -8560, -2881, 847, -8780, -2838, 786, -9084, -2799, 860 },
-		{ "Poseidon's Storm of Floods", true, -8635, -3091, 504, -8905, -3171, 464 },
-		{ "Hades' Underworld", true, -7638, -4242, 426, -8406, -4250, 148, -8279, -4252, 596 },
-		{ "Olympian Fissure", true, -8699, -4196, -521, -8685, -4243, -313, -8862, -4303, -892, -8904, -4300, -874 },
-		{ "Lost Jungle", false, -2885, 142, -2258 },
-		{ "Toxic Grove", true, -2819, -286, -2431, -2437, -267, -2557 },
-		{ "Living Garden", false, -2584, -309, -3109, -2570, -310, -2928 },
-		{ "Nectar Den", false, -1934, -302, -3349 },
-		{ "Roslit Volcano", true, -1885, 354, 198 },
-		{ "Volcanic Vents", true, -3393, -1974, 3887, -2941, -1954, 4252 },
-		{ "Calm Zone", true, -4418, -11167, 1595 },
-		{ "Vertigo", false, -106, -566, 1578, -87, -724, 1154 },
-		{ "Depths", false, 908, -620, 616, 1007, -596, 1212 },
-		{ "Crystal Cove", false, 1357, -614, 2357 },
-		{ "Ancient Isle", false, 6026, 258, 589, 5944, 154, 453 },
-		{ "Ancient Archives", false, -3105, -756, 1667, -3222, -768, 1866 },
-		{ "Sunken Reliquary", false, 3038, -1102, 431 },
-		{ "Tidefall Castle", false, 4630, -1083, 835, 4311, -1086, 1045 },
-		{ "Crowned Ruins", false, 2999, -1126, 2046 },
-		{ "Coral Bastion", false, 2383, -1011, 747 },
-		{ "Overgrowth Caves", true, 20260, 273, 5596 },
-		{ "Frigid Cavern", true, 19862, 424, 5390 },
-		{ "Glacial Grotto", true, 20016, 900, 5675, 20067, 1226, 5413 },
-		{ "Boreal Pines", true, 21236, 617, 3561, 21779, 133, 3909.5 },
-		{ "Mineshaft", false, -711, -864, -9, -790, -812, -316, -265, -897, -99 },
-		{ "Keepers Altar", false, 1523, -802, -238, 790, -716, -14 },
-		{ "Castaway Cliffs", false, 567, 281, -2121, 285, 211, -2233 },
-		{ "Forsaken Shores", false, -2796, 208, 1542 },
-		{ "Snowcap", false, 2884, 136, 2705 },
-		{ "Snowburrow", false, 2794, 89, 2498 },
-		{ "Birch Cay", false, 1821, -324, -2440 },
+		{ "Brine Pool", false, "brine1 brine2 brine3", -1813, -137, -3281, -1836, -103, -3321, -1716, -100, -3392 },
+		{ "Desolate Deep cave", false, "desolate1", -950, -232, -2751 },
+		{ "Luminescent Cavern", false, "lumi1", -1155, -329, -4366 },
+		{ "Crimson Cavern", false, "crimson1 crimson2", -1161, -345, -4922, -934, -361, -4771 },
+		{ "Scoria Reach", true, "scoria3 scoria2 scoria4 scoria1", -5120, 158, -1629, -5502, 153, -1962, -5219, 158, -1511, -4508, -699, -2027 },
+		{ "Terrapin", false, "terrapin1", 15, 136, 1933 },
+		{ "Cultist Lair", true, "cultist1", 4376, -2009, -4728 },
+		{ "The Sanctum", true, "sanctum2 sanctum1", 4453, -2710, -4600, 4376, -2706, -4749 },
+		{ "Atlantis", false, "atlantis1", -4061, -561, 1529 },
+		{ "Poseidon Temple", false, "atlantis2", -3552, -550, 924 },
+		{ "Zeus Trial", false, "atlantis5 atlantis3", -4231, -627, 2664, -3952, -673, 2421 },
+		{ "Sunken Depths", false, "atlantis4", -5018, -589, 1762 },
+		{ "Bellona's Frenzy of War", true, "bellona2 bellona1", -9068, -2346, 1050, -8972, -2272, 150 },
+		{ "Apollo's Song of Light", true, "apollo2 apollo3 apollo1", -8560, -2881, 847, -8780, -2838, 786, -9084, -2799, 860 },
+		{ "Poseidon's Storm of Floods", true, "poseidon2 poseidon1", -8635, -3091, 504, -8905, -3171, 464 },
+		{ "Hades' Underworld", true, "hades1 hades3 hades2", -7638, -4242, 426, -8406, -4250, 148, -8279, -4252, 596 },
+		{ "Olympian Fissure", true, "fissure2 fissure1 ogb2 ogb1", -8699, -4196, -521, -8685, -4243, -313, -8862, -4303, -892, -8904, -4300, -874 },
+		{ "Lost Jungle", false, "jungle1", -2885, 142, -2258 },
+		{ "Toxic Grove", true, "toxic2 toxic1", -2819, -286, -2431, -2437, -267, -2557 },
+		{ "Living Garden", false, "garden1 garden2", -2584, -309, -3109, -2570, -310, -2928 },
+		{ "Nectar Den", false, "nectar1", -1934, -302, -3349 },
+		{ "Roslit Volcano", true, "roslit1", -1885, 354, 198 },
+		{ "Volcanic Vents", true, "volcanicvents2 volcanicvents1", -3393, -1974, 3887, -2941, -1954, 4252 },
+		{ "Calm Zone", true, "calmzone1", -4418, -11167, 1595 },
+		{ "Vertigo", false, "vertigo1 vertigo2", -106, -566, 1578, -87, -724, 1154 },
+		{ "Depths", false, "depths2 depths1", 908, -620, 616, 1007, -596, 1212 },
+		{ "Crystal Cove", false, "crystal1", 1357, -614, 2357 },
+		{ "Ancient Isle", false, "ancient1 ancient2", 6026, 258, 589, 5944, 154, 453 },
+		{ "Ancient Archives", false, "archives1 archives2", -3105, -756, 1667, -3222, -768, 1866 },
+		{ "Sunken Reliquary", false, "tidefall3", 3038, -1102, 431 },
+		{ "Tidefall Castle", false, "tidefall1 tidefall2", 4630, -1083, 835, 4311, -1086, 1045 },
+		{ "Crowned Ruins", false, "tidefall4", 2999, -1126, 2046 },
+		{ "Coral Bastion", false, "tidefall5", 2383, -1011, 747 },
+		{ "Overgrowth Caves", true, "northern3", 20260, 273, 5596 },
+		{ "Frigid Cavern", true, "northern2", 19862, 424, 5390 },
+		{ "Glacial Grotto", true, "northern1 northern4", 19989.6, 929, 5689.5, 20067, 1226, 5413 },
+		{ "Boreal Pines", true, "boreal2 boreal1", 21236, 617, 3561, 21779, 133, 3909.5 },
+		{ "Mineshaft", false, "mineshaft2 mineshaft3 mineshaft1", -711, -864, -9, -790, -812, -316, -265, -897, -99 },
+		{ "Keepers Altar", false, "keepers1 keepers2", 1523, -802, -238, 790, -716, -14 },
+		{ "Castaway Cliffs", false, "castaway2 castaway1", 567, 281, -2121, 285, 211, -2233 },
+		{ "Forsaken Shores", false, "forsaken1", -2796, 208, 1542 },
+		{ "Snowcap", false, "snowcap2", 2884, 136, 2705 },
+		{ "Snowburrow", false, "snowcap1", 2794, 89, 2498 },
 	}
 	local GREEN, GOLD, RED = Color3.fromRGB(121, 255, 192), Color3.fromRGB(255, 214, 90), Color3.fromRGB(255, 110, 100)
 	local T = { spots = {} }
 	A.totems = T
 	for _, a in AREAS do
-		for i = 3, #a, 3 do
-			table.insert(T.spots, { id = #T.spots + 1, name = a[1], gear = a[2], pos = Vector3.new(a[i], a[i + 1], a[i + 2]), barred = false })
+		local codes = a[3]:split(" ")
+		for i = 4, #a, 3 do
+			table.insert(T.spots, { id = #T.spots + 1, name = a[1], gear = a[2], code = codes[(i - 1) / 3], pos = Vector3.new(a[i], a[i + 1], a[i + 2]), barred = false })
 		end
 	end
+	-- The server sells here only after you unlocked the area. Its water has the same lock.
+	local LOCKED = { ["Crimson Cavern"] = "Crimson Cavern", Mineshaft = "Mineshaft", ["Cultist Lair"] = "Cultist Lair", ["The Sanctum"] = "The Sanctum",
+		["Apollo's Song of Light"] = "Apollo's Song of Light", ["Poseidon's Storm of Floods"] = "Poseidon's Storm of Floods",
+		["Hades' Underworld"] = "Hades' Underworld of Indefinite", ["Olympian Fissure"] = "Olympian Fissure" }
 
 	local section = A.radarTab:Section("Aurora Totems")
 	local on, picks = false, nil
@@ -11657,7 +11661,10 @@ function A.buildTotems()
 		local root = rootOf(player)
 		if not root then return nil end
 		local owned = Data.PlayerDataReplicator:TryIndex({ "PurchasedAuroraTotems" }) or {}
-		for _, s in T.spots do s.model = nil end
+		for _, s in T.spots do
+			s.model = nil
+			if owned[s.code] then s.bought = true end
+		end
 		for _, m in CollectionService:GetTagged("AuroraTotemSpawn") do
 			if m:IsA("Model") and m:IsDescendantOf(workspace) then
 				local p, best = m:GetPivot().Position, nil
@@ -11669,15 +11676,19 @@ function A.buildTotems()
 					best = { id = #T.spots + 1, name = "New spot", gear = true }
 					table.insert(T.spots, best)
 				end
-				best.pos, best.model = p, m
-				if owned[m:GetAttribute("Id")] then best.bought = true end
+				best.pos, best.model, best.code = p, m, m:GetAttribute("Id")
+				if owned[best.code] then best.bought = true end
 			end
 		end
 		local check = os.clock() > (T.checkAt or 0)
-		if check then T.checkAt = os.clock() + 2 end
+		local shut = {}
+		if check then
+			T.checkAt = os.clock() + 2
+			for name, water in LOCKED do shut[name] = A.locked and A.locked(water) end
+		end
 		local list = {}
 		for _, s in T.spots do
-			if check then s.barred = A.barred(s.pos, root.Position) end
+			if check then s.barred, s.shut = A.barred(s.pos, root.Position), shut[s.name] end
 			s.gap = (s.pos - root.Position).Magnitude
 			if not s.bought then table.insert(list, s) end
 		end
@@ -11688,7 +11699,7 @@ function A.buildTotems()
 	local function goal(list)
 		if T.pick and not T.pick.bought then return T.pick end
 		for _, s in list do
-			if not s.barred and (not s.gear or s.gap < 600) then return s end
+			if not s.barred and not s.shut and not s.refused and (not s.gear or s.gap < 600) then return s end
 		end
 	end
 	T.scan, T.goal = scan, goal
@@ -11714,8 +11725,8 @@ function A.buildTotems()
 		local rows = {}
 		for i = 1, math.min(12, #list) do
 			local x = list[i]
-			rows[i] = { value = x.id, left = x.name, on = x == s, color = x.barred and RED or x.gear and GOLD or GREEN,
-				right = commas(x.gap) .. (x.barred and ", walk in" or x.gear and ", gear" or " studs") }
+			rows[i] = { value = x.id, left = x.name, on = x == s, color = (x.barred or x.shut or x.refused or x.hurt) and RED or x.gear and GOLD or GREEN,
+				right = commas(x.gap) .. ((x.shut or x.refused) and ", locked" or x.barred and ", walk in" or x.hurt and ", hurts you" or x.gear and ", quick visit" or " studs") }
 		end
 		picks:Set(rows)
 	end
@@ -11725,6 +11736,7 @@ function A.buildTotems()
 		local list = scan()
 		local s = list and goal(list)
 		if not s then return notify(list and "No spot you can reach from here" or "Wait until you respawn") end
+		if s.shut or s.refused then return notify("Unlock " .. s.name .. " first, the game does not sell there before that") end
 		if s.gap < 14 then return notify("You are at it. Use the View prompt to buy") end
 		if A.barred(s.pos) then return notify("The game guards " .. s.name .. ". Walk in, then this works") end
 		local t0 = os.clock()
@@ -11738,26 +11750,12 @@ function A.buildTotems()
 		on = v
 		pcall(refresh)
 	end })
-	-- Spots you bought far away are not loaded, but the names of your purchases tell when a whole area is done.
-	local AREA = { brine = "Brine Pool", desolate = "Desolate Deep cave", lumi = "Luminescent Cavern", jungle = "Lost Jungle", garden = "Living Garden", archives = "Ancient Archives",
-		castaway = "Castaway Cliffs", keepers = "Keepers Altar", toxic = "Toxic Grove", vertigo = "Vertigo" }
-	local function markOwned()
-		local count = {}
-		for id in Data.PlayerDataReplicator:TryIndex({ "PurchasedAuroraTotems" }) or {} do
-			local area = AREA[tostring(id):match("^%a+")]
-			if area then count[area] = (count[area] or 0) + 1 end
-		end
-		for _, s in T.spots do count[s.name] = count[s.name] and count[s.name] - 1 end
-		for _, s in T.spots do
-			if count[s.name] and count[s.name] >= 0 then s.bought = true end
-		end
-	end
-	-- Spots a run goes to: not bought, not guarded, no special gear and nothing deadly around.
+	-- Spots a run goes to: not bought, not locked, not guarded and nothing deadly around. Hot, cold and deep places count, because
+	-- a run stays there for about a second. Places that hurt you too much drop off.
 	local function open(from)
-		markOwned()
 		local list = {}
 		for _, s in scan() or {} do
-			if not s.gear and not A.barred(s.pos, from) and not A.deadly(s.pos) then table.insert(list, s) end
+			if not s.hurt and not s.shut and not s.refused and not A.barred(s.pos, from) and not A.deadly(s.pos) then table.insert(list, s) end
 		end
 		return list
 	end
@@ -11773,64 +11771,100 @@ function A.buildTotems()
 			local call = require(RS.packages.Net):RemoteFunction("AuroraTotem/Purchase")
 			wake()
 			local cash = workspace.PlayerStats[player.Name].T[player.Name].Stats.coins
-			local left, misses, health, why = T.open(from), 0, hum.Health, nil
-			if #left == 0 then return "No totem spot left that you can fly to" end
+			local home, left, risky, misses, missing, why = from, {}, {}, 0, 0, nil
+			for _, s in T.open(from) do table.insert(s.gear and risky or left, s) end
+			if #left + #risky == 0 then return "You bought every totem you can fly to" end
 			while run.done < want and run.on and A.alive and hum.Health > 0 do
-				if #left == 0 then why = "no more spots you can fly to" break end
+				local list = #left > 0 and left or risky
+				if #list == 0 then why = "no more spots you can fly to" break end
 				if misses >= 3 then why = "three spots in a row did not sell" break end
 				if cash.Value < PRICE then why = "not enough C$" break end
-				if hum.Health < health * 0.6 then why = "something hurt you" break end
-				local s = A.nearestOf(left, from)
-				from = s.pos
-				go(s.pos + Vector3.new(0, 5, 0))
-				task.spawn(function() pcall(player.RequestStreamAroundAsync, player, s.pos, 5) end)
+				local s = A.nearestOf(list, from)
+				-- Hot, cold and deep places only with full health, and you wait for them at home.
+				if s.gear and from ~= home then
+					from = home
+					go(home)
+				end
 				local t0 = os.clock()
+				while hum.Health > 0 and hum.Health < hum.MaxHealth * 0.9 and run.on and os.clock() - t0 < 30 do task.wait(0.1) end
+				if hum.Health < hum.MaxHealth * 0.6 then why = "your health is too low" break end
+				-- The totem loads before you fly, so you never go to an empty spot.
+				local again = 0
+				t0 = os.clock()
 				repeat
+					if os.clock() > again then
+						again = os.clock() + 3
+						task.spawn(function() pcall(player.RequestStreamAroundAsync, player, s.pos, 5) end)
+					end
 					task.wait(0.1)
 					wake()
 					scan()
-				until s.model or not run.on or hum.Health <= 0 or os.clock() - t0 > 5
+				until s.model or s.bought or not run.on or hum.Health <= 0 or os.clock() - t0 > 8
 				if s.bought or not run.on or hum.Health <= 0 then continue end
 				if not s.model then
-					misses += 1
-					log("no totem at " .. s.name, s.pos)
+					missing += 1
+					log("no totem loaded at " .. s.name, s.pos)
 					continue
 				end
+				from = s.pos
 				local prompt = s.model:FindFirstChildWhichIsA("ProximityPrompt", true)
 				local price = prompt and tonumber((prompt.ActionText:gsub("%D", "")))
 				if price and price > PRICE then why = "the price went up to " .. commas(price) .. " C$" break end
+				local full = hum.Health
 				go(s.pos + Vector3.new(0, 4, 0))
+				-- True once the place took a third of your health. Then you are home already.
+				local function burned()
+					if not s.hurt and hum.Health < full * 0.67 then
+						s.hurt, from = true, home
+						go(home)
+						log(s.name .. " hurt you, went home with " .. math.floor(hum.Health) .. " health")
+					end
+					return s.hurt
+				end
 				local sold, words
 				for try = 1, 3 do
-					task.wait(0.5 + try * 0.3)
-					if not run.on or hum.Health <= 0 then break end
+					local t2 = os.clock()
+					while os.clock() - t2 < 0.5 + try * 0.3 and not burned() do task.wait() end
+					if not run.on or hum.Health <= 0 or s.hurt then break end
 					local answered = false
 					task.spawn(function()
 						local ok, a, b = pcall(call.InvokeServer, call, s.model)
 						sold, words, answered = ok and a, ok and b or a, true
 					end)
 					local t1 = os.clock()
-					while not answered and os.clock() - t1 < 6 do task.wait() end
+					while not answered and os.clock() - t1 < 6 do
+						burned()
+						task.wait()
+					end
 					wake()
 					-- No answer can still be a purchase, so it never asks twice.
-					if sold or not answered or tostring(words):find("already") then break end
+					if sold or not answered or tostring(words):find("already") or tostring(words):find("unlock") then break end
 				end
 				if sold then
 					s.bought, misses = true, 0
 					run.done += 1
 				elseif tostring(words):find("already") then
 					s.bought = true
-				else
+				elseif tostring(words):find("unlock") then
+					s.refused = tostring(words)
+					for _, l in { left, risky } do
+						for i = #l, 1, -1 do
+							if l[i].name == s.name then table.remove(l, i) end
+						end
+					end
+					log("totem in " .. s.name .. " is locked: " .. s.refused)
+				elseif not s.hurt then
 					misses += 1
 					log("totem in " .. s.name .. " was not sold: " .. tostring(words))
 				end
 			end
 			return string.format("Bought %d Aurora Totem%s", run.done, run.done == 1 and "" or "s") .. (run.done < want and why and ", " .. why or "")
+				.. (missing > 0 and string.format(", %d did not load", missing) or "")
 		end)
 		T.run = nil
 	end
 	A.controls.totemCount = section:Slider({ name = "How many to buy", desc = "500,000 C$ each, one per spot", min = 1, max = 30, step = 1, value = cfg.totemBuy, callback = bind("totemBuy") })
-	A.controls.totemBuy = section:Toggle({ name = "Buy Aurora Totems", desc = "Flies to each spot, buys one there and brings you back. Skips guarded and dangerous places", value = false, callback = function(v)
+	A.controls.totemBuy = section:Toggle({ name = "Buy Aurora Totems", desc = "Flies to each spot, buys one there and brings you back. Skips guarded and locked places, and leaves when one hurts you", value = false, callback = function(v)
 		if v then
 			task.spawn(function()
 				T.buy(cfg.totemBuy)
