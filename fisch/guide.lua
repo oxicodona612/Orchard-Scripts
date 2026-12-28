@@ -199,7 +199,7 @@ local ROUTES = {
 		{ "Climb in to the lava. You need the Magma Rod or an Invincible rod", zone = "Roslit Volcano" } },
 	["Above the Clouds"] = { { "You land on the cloud", sky = true, zone = "Above the Clouds" } },
 	["Blue Moon - First Sea"] = {
-		{ "Start a Blue Moon: use a Blue Moon Totem on a clear night. It costs 120,000 C$ here", at = V(2715, 140, 2480), act = true },
+		{ "Start a Blue Moon: use a Blue Moon Totem on a clear night. It costs 1,200,000 C$ here", at = V(2715, 140, 2480), act = true },
 		{ "The door opens while the Blue Moon is up", at = V(2710, 190, 2560) }, { "Go down through the door to the pool", zone = "Blue Moon - First Sea" } },
 	["Astral Observatory"] = {
 		{ "Talk to Astronomer Vega at The Laboratory and build the Astral Activator", region = "The Laboratory", act = true },
