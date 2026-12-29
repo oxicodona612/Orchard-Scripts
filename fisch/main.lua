@@ -237,6 +237,7 @@ local cfg = {
 	theme = "Childish", -- look of the menu, the names are in fisch_ui.lua
 	log = true,
 	key = "Home",
+	castKey = "F13", -- turns Auto cast on and off, F13 is the front mouse button through the helper
 	size = "Normal",
 }
 local LIMITS = { perfectCatch = { 0, 100 }, perfectCast = { 0, 100 }, castDelay = { 0, 5 }, speed = { 1, 3 }, shakeRate = { 1, 4 }, pullRate = { 2, 10 }, zoneRange = { 100, 1500 }, huntRange = { 50, 1000 }, swimSpeed = { 1.5, 5 }, glideSpeed = { 1.5, 5 }, appraiseMax = { 1000, 500000 } }
@@ -287,7 +288,7 @@ local UI = (function()
   sec:Button({ name, desc, text, callback })
   sec:Tiles({ { name, icon, control } })  big switches for controls that exist, or { name, icon, callback } for actions
   sec:Action({ text, callback })  small button beside the section title, Set(shown)
-  sec:Keybind({ name, desc, value, callback })
+  sec:Keybind({ name, desc, value, callback, mouse, none })   mouse = middle mouse counts, none = Backspace clears it
   sec:Info({ name, value })
   sec:List({ max, empty })
   sec:Input({ placeholder, value, callback })  callback(text) runs on every change
@@ -562,7 +563,9 @@ local function tween(o, t, goal, style)
 	return tw
 end
 
-local function pretty(key) return (key:gsub("(%l)(%u)", "%1 %2")) end
+-- Roblox never reports side buttons, so a small Windows helper sends the front one as F13.
+local KEYNAMES = { F13 = "Front mouse", MouseButton3 = "Middle mouse" }
+local function pretty(key) return KEYNAMES[key] or (key:gsub("(%l)(%u)", "%1 %2")) end
 
 -- About how wide a text is, because the real width is only known a frame later.
 local function long(s, size) return (utf8.len(s) or #s) * size * 0.39 * T.font[4] * T.font[6] end
@@ -1863,17 +1866,26 @@ function Section:Keybind(opt)
 		b.Text = pretty(v)
 		opt.callback(v)
 	end
+	function obj.draw() b.Text = pretty(obj.value) end
 	self.ui:_target(b, function()
-		self.ui.capturing = true
+		local other = self.ui.capturing
+		if other and other ~= obj then other.draw() end
+		self.ui.capturing = obj
 		b.Text = "Press a key"
 	end, nil, 4)
 	self.ui:_on(UIS.InputBegan, function(input)
-		if not self.ui.capturing or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		if self.ui.capturing ~= obj then return end
+		local middle = opt.mouse and input.UserInputType == Enum.UserInputType.MouseButton3
+		if not middle and input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 		local key = input.KeyCode
 		if key.Name:find("Shift") then return end -- repeats while held under Orchard, keep waiting
-		task.defer(function() self.ui.capturing = false end)
-		if key == Enum.KeyCode.Escape or key == Enum.KeyCode.Unknown then
-			b.Text = pretty(obj.value)
+		task.defer(function() if self.ui.capturing == obj then self.ui.capturing = false end end)
+		if middle then
+			obj:Set("MouseButton3")
+		elseif opt.none and key == Enum.KeyCode.Backspace then
+			obj:Set("None")
+		elseif key == Enum.KeyCode.Escape or key == Enum.KeyCode.Unknown then
+			obj.draw()
 		else
 			obj:Set(key.Name)
 		end
@@ -7223,6 +7235,21 @@ end
 local fishing = ui:Tab("Fishing")
 local auto = fishing:Section("Automation")
 A.controls.cast = auto:Toggle({ name = "Auto cast", desc = "Recasts while you hold a rod and stand still", value = cfg.cast, callback = bind("cast") })
+A.controls.castKey = auto:Keybind({ name = "Auto cast key", desc = "Turns Auto cast on and off. Backspace clears it", value = cfg.castKey, callback = bind("castKey"), mouse = true, none = true })
+do
+	local UIS, last = game:GetService("UserInputService"), 0
+	table.insert(conns, UIS.InputBegan:Connect(function(input)
+		local kind = input.UserInputType
+		local name = kind == Enum.UserInputType.Keyboard and input.KeyCode.Name or kind == Enum.UserInputType.MouseButton3 and "MouseButton3" or nil
+		if not name or name ~= cfg.castKey or ui.capturing or UIS:GetFocusedTextBox() then return end
+		-- The gap drops repeat events, so holding the key flips it once.
+		local gap = os.clock() - last
+		last = os.clock()
+		if gap < 0.2 then return end
+		A.controls.cast:Set(not cfg.cast)
+		ui:Notify(cfg.cast and "Auto cast on" or "Auto cast off", 2)
+	end))
+end
 A.controls.shake = auto:Toggle({ name = "Auto shake", desc = "Clicks the shake popups after a cast", value = cfg.shake, callback = bind("shake") })
 A.controls.reel = auto:Toggle({ name = "Auto reel", desc = "Holds the bar on the fish", value = cfg.reel, callback = bind("reel") })
 A.controls.knife = auto:Toggle({ name = "Count the start knife", desc = "Black Fairy only. More Purgatorial fish, but the server sees a drop it did not expect", value = cfg.knife, callback = bind("knife") })
