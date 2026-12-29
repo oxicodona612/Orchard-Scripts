@@ -237,7 +237,7 @@ local cfg = {
 	theme = "Childish", -- look of the menu, the names are in fisch_ui.lua
 	log = true,
 	key = "Home",
-	castKey = "F13", -- turns Auto cast on and off, F13 is the front mouse button through the helper
+	castKey = "ScrollLock", -- turns Auto cast on and off, the helper sends the front mouse button as this key
 	size = "Normal",
 }
 local LIMITS = { perfectCatch = { 0, 100 }, perfectCast = { 0, 100 }, castDelay = { 0, 5 }, speed = { 1, 3 }, shakeRate = { 1, 4 }, pullRate = { 2, 10 }, zoneRange = { 100, 1500 }, huntRange = { 50, 1000 }, swimSpeed = { 1.5, 5 }, glideSpeed = { 1.5, 5 }, appraiseMax = { 1000, 500000 } }
@@ -563,8 +563,8 @@ local function tween(o, t, goal, style)
 	return tw
 end
 
--- Roblox never reports side buttons, so a small Windows helper sends the front one as F13.
-local KEYNAMES = { F13 = "Front mouse", MouseButton3 = "Middle mouse" }
+-- Roblox never reports side buttons, so a small Windows helper sends the front one as F14, which the game calls ScrollLock.
+local KEYNAMES = { ScrollLock = "Front mouse", MouseButton3 = "Middle mouse" }
 local function pretty(key) return KEYNAMES[key] or (key:gsub("(%l)(%u)", "%1 %2")) end
 
 -- About how wide a text is, because the real width is only known a frame later.
