@@ -1244,11 +1244,19 @@ on(RunService.Heartbeat, function()
 		nextLook = now + 1.5
 		count()
 		B.here = whereNow()
-		if not A.ease.ready and not B.asked then
-			B.asked = true
-			task.spawn(function() pcall(A.ease.build) end)
+		-- Asked once for each copy of the main script, and again after a failure.
+		if not A.ease.ready and (B.asked ~= A.ease or now > (B.askAgain or math.huge)) then
+			local ease = A.ease
+			B.asked, B.askAgain = ease, nil
+			task.spawn(function()
+				local ok, e = pcall(ease.build)
+				wake()
+				if ok or B.asked ~= ease then return end
+				log("places failed", e)
+				B.askAgain = os.clock() + 10
+			end)
 		end
-		local new = table.concat({ B.here.name, total.got, RS.world.cycle.Value, RS.world.weather.Value, tostring(Season.get(player)), tostring(A.ease.ready), tostring(target()) }, "|")
+		local new = table.concat({ B.here.name, total.got, RS.world.cycle.Value, RS.world.weather.Value, tostring(Season.get(player)), tostring(A.ease), tostring(A.ease.ready), tostring(target()) }, "|")
 		if new ~= sign then
 			sign = new
 			placesAt = -100
